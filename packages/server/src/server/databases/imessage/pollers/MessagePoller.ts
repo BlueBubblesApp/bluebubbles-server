@@ -24,6 +24,14 @@ export class MessagePoller extends IMessagePoller {
 
     lastReconcileAt = 0;
 
+    // Highest message ROWID seen by this poller. ROWID reflects insertion order in chat.db,
+    // whereas dateCreated is the *sender's* send time. An inbound message can be written to
+    // chat.db minutes after it was sent (e.g. when the Mac's push connection reconnects and
+    // Apple delivers a backlog). Such rows have a dateCreated older than `after`, so the date
+    // filter alone never emits them. Tracking ROWID catches them regardless of their date.
+    // 0 means "not initialized yet" (first poll only records the high-water mark).
+    lastRowId = 0;
+
     async poll(after: Date): Promise<IMessagePollResult[]> {
         let results: IMessagePollResult[] = [];
 
@@ -51,8 +59,17 @@ export class MessagePoller extends IMessagePoller {
         // Filter out messages that aren't within our actual range.
         // Do this here instead of in SQLite to save on performance
         const afterTime = after.getTime();
+        const prevRowId = this.lastRowId;
+        for (const e of search) {
+            if ((e.ROWID ?? 0) > this.lastRowId) this.lastRowId = e.ROWID;
+        }
+
         let entries = search.filter(e => (
             (e.dateCreated?.getTime() ?? 0) >= afterTime ||
+            // Rows inserted since the last poll, even if their dateCreated is older than
+            // `after` (late-delivered messages). Duplicates are still prevented by the
+            // GUID event cache in processMessageEvent().
+            (prevRowId > 0 && (e.ROWID ?? 0) > prevRowId) ||
             // Date delivered only matters if it's from you
             (e.isFromMe && (e.dateDelivered?.getTime() ?? 0)) >= afterTime ||
             (e.isFromMe && !e.dateDelivered && e.isDelivered) ||
