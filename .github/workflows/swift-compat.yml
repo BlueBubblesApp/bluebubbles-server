@@ -1,0 +1,297 @@
+name: Swift - Compatibility
+
+# The full compatibility kit: before every release, and on demand. NEVER in the pull request
+# gate.
+#
+# The package's floor is macOS 14, and the gate builds and tests on macos-26. What a pull
+# request pays for is the cheap part of the floor: the compiler's availability checks, the
+# static check (`Tools/compat/check.py`) on the products the gate built, and one plain
+# `swift test` on a hosted macos-15. Everything else that runs the products on an older
+# release or another slice is here, because it is five macOS jobs and well over an hour of
+# runner time, and it answers questions that change when Apple or Xcode changes, not when a
+# pull request does.
+#
+# `swift-release.yml` calls this workflow, and its publishing job waits on every job here:
+# nothing is signed, notarized or published until the kit has passed on the tagged commit.
+# `workflow_dispatch` runs it by hand from any branch, which is how it is run after a macOS
+# or an Xcode update. There is no schedule. A run costs runner time and executes every
+# action and dependency its jobs fetch, so it runs when a release or a person asks for it.
+# The Sonoma VM covers the floor itself before a release (`Tools/compat/vm-stage.sh`).
+#
+# UNVERIFIED UNTIL ITS FIRST RUN. Written and checked on an Apple silicon Mac on macOS 27: the
+# YAML parses, the arm64 kit was built and passed every bundle there, and the x86_64 kit was
+# built and statically checked but not run (that Mac has no Rosetta). No job here has run on
+# GitHub. Read the first run's logs before treating a green or a red one as a finding.
+#
+# The jobs, and what each one proves:
+#
+#   kit-arm64, kit-x86_64   on macos-26 with the gate's Xcode: build with the strict flags,
+#                           run Tools/compat/check.py on the products and, on arm64, on the
+#                           injected helpers in the slices a release ships, which take a build
+#                           of their own (the gate checks the products alone), and pack a kit
+#                           (Tools/compat/kit.py): the test products plus the testing runtime
+#                           copied from that Xcode, so they run on a Mac without it.
+#   run-macos-15            the arm64 kit, on macOS 15: the binaries a release ships, where
+#                           the gate's macOS 15 job tests a build made with that image's Xcode.
+#   run-macos-15-intel      the x86_64 kit, on a real Intel Mac on macOS 15.
+#   test-macos-26-intel     a native `swift test` on a real Intel Mac on macOS 26: the
+#                           configuration of the Macs that run this server through OpenCore.
+#   run-macos-14            the arm64 kit on a self-hosted Sonoma runner, opt-in.
+#
+# WHY NO HOSTED macOS 14. GitHub retired every macOS 14 image on 2 November 2026
+# (actions/runner-images issue 13518), so a hosted job on `macos-14` fails to start. The
+# floor is exercised by a self-hosted runner when one is registered, and otherwise by the VM
+# path (Tools/compat/vm-stage.sh), which needs no runner at all.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: >-
+          The commit to check out, as in `swift-gate.yml`. The release passes the SHA its
+          verify job resolved the tag to; empty means the run's own ref.
+        type: string
+        default: ''
+      clean-resolve:
+        description: >-
+          Resolve every dependency from the network instead of restoring the SwiftPM clone
+          cache, as in `swift-gate.yml`. The release sets it.
+        type: boolean
+        default: false
+  workflow_dispatch:
+
+# Read the repository and nothing else: the artifact and cache steps use the runner's own
+# token, not GITHUB_TOKEN, and nothing here writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  # A manual run on a branch supersedes the previous one on it. Called from a release,
+  # `github.workflow` is the caller's name, so the group is the release's own and no run is
+  # stopped: the release already runs one tag at a time, and a release that has started
+  # should finish.
+  group: swift-compat-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'Swift - Compatibility' }}
+
+jobs:
+  kit:
+    name: Kit (${{ matrix.arch }})
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    env:
+      STRICT: -Xswiftc -warnings-as-errors -Xswiftc -Wwarning -Xswiftc DeprecatedDeclaration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # The gate's Xcode, so the kit tests what the gate built and a release ships.
+      - uses: ./.github/actions/select-xcode
+        with:
+          image: macos-26
+
+      # Skipped for a release; see the same step in `swift-gate.yml`.
+      - name: Cache SwiftPM dependency clones
+        if: ${{ !inputs.clean-resolve }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-deps-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: spm-deps-${{ runner.os }}-
+
+      - name: Resolve dependencies
+        run: swift package resolve
+
+      - name: Compatibility check self-test
+        run: python3 Tools/compat/check.py --self-test
+
+      # kit.py runs the strict build itself, then copies the products and the runtime. The
+      # kit goes OUTSIDE the checkout: the tests scan the tree, and a kit inside it is a few
+      # thousand files nobody wrote.
+      - name: Build the kit
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          if [ "$ARCH" = "arm64" ]; then
+            python3 Tools/compat/kit.py --out "$RUNNER_TEMP/kit"
+          else
+            python3 Tools/compat/kit.py --out "$RUNNER_TEMP/kit" --arch x86_64
+          fi
+          cat "$RUNNER_TEMP/kit/KIT.txt"
+
+      # The static check reads the products the kit was built from, plus, on the arm64 leg,
+      # the injected helpers in the slices a release ships, which take a build of their own
+      # (CLAUDE.md rule 4).
+      - name: Static compatibility check
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          bin_path="$(awk '$1 == "bin_path" { print $2 }' "$RUNNER_TEMP/kit/KIT.txt")"
+          if [ "$ARCH" = "arm64" ]; then
+            read -ra swift_flags <<< "$STRICT"
+            # shellcheck source=/dev/null
+            source Tools/helper-build.sh
+            bb_build_injected --slices release -- "${swift_flags[@]}"
+            python3 Tools/compat/check.py --bin-path "$bin_path" --include "$BB_INJECTED_BIN"
+          else
+            python3 Tools/compat/check.py --bin-path "$bin_path"
+          fi
+
+      # A tarball, not the directory: an artifact upload drops the execute bit and flattens
+      # the symlinks every framework is built from.
+      - name: Pack the kit
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: tar -czf "$RUNNER_TEMP/kit-$ARCH.tar.gz" -C "$RUNNER_TEMP" kit
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compat-kit-${{ matrix.arch }}
+          path: ${{ runner.temp }}/kit-${{ matrix.arch }}.tar.gz
+          compression-level: 0
+          retention-days: 3
+
+  run-macos-15:
+    name: Run on macOS 15 (arm64)
+    needs: kit
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      # The tests read the tree through an absolute path compiled in on the kit job. Every
+      # hosted macOS runner checks out to the same workspace path, so the checkout IS that
+      # path; run.sh fails the test step by name if it is not.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compat-kit-arm64
+          path: ${{ runner.temp }}
+      - name: Unpack
+        run: tar -xzf "$RUNNER_TEMP/kit-arm64.tar.gz" -C "$RUNNER_TEMP"
+      - name: Run the kit
+        run: |
+          "$RUNNER_TEMP/kit/run.sh" --results "$RUNNER_TEMP/compat-results"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: compat-results-macos-15-arm64
+          path: ${{ runner.temp }}/compat-results
+          retention-days: 14
+
+  run-macos-15-intel:
+    name: Run on macOS 15 (Intel)
+    needs: kit
+    # An Intel image, listed in the actions/runner-images README alongside `macos-15-large`.
+    # Whether it is billed as a standard or a larger runner was not confirmed.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compat-kit-x86_64
+          path: ${{ runner.temp }}
+      - name: Unpack
+        run: tar -xzf "$RUNNER_TEMP/kit-x86_64.tar.gz" -C "$RUNNER_TEMP"
+      - name: Run the kit
+        run: |
+          "$RUNNER_TEMP/kit/run.sh" --results "$RUNNER_TEMP/compat-results"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: compat-results-macos-15-x86_64
+          path: ${{ runner.temp }}/compat-results
+          retention-days: 14
+
+  test-macos-26-intel:
+    name: Test on macOS 26 (Intel)
+    # The gate's Intel job builds the x86_64 slice on Apple silicon and runs only `--help`,
+    # because the toolchain's Swift Testing helper is arm64-only there. On an Intel image the
+    # whole toolchain is native, so `swift test` runs as it does anywhere else.
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    env:
+      STRICT: -Xswiftc -warnings-as-errors -Xswiftc -Wwarning -Xswiftc DeprecatedDeclaration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/select-xcode
+        with:
+          image: macos-26-intel
+      - name: Cache SwiftPM dependency clones
+        if: ${{ !inputs.clean-resolve }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-deps-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: spm-deps-${{ runner.os }}-
+      - name: Build
+        run: |
+          read -ra swift_flags <<< "$STRICT"
+          swift build --build-tests "${swift_flags[@]}"
+      - name: Test
+        run: |
+          read -ra swift_flags <<< "$STRICT"
+          swift test --skip-build "${swift_flags[@]}"
+
+  run-macos-14:
+    name: Run on macOS 14 (self-hosted)
+    needs: kit
+    # Opt-in: set the repository variable BB_SONOMA_RUNNER to `true` once a runner with the
+    # labels below is registered. Without it the job is skipped, not queued forever.
+    #
+    # NEVER for a pull request from a fork. A self-hosted runner executes the pull request's
+    # code on the machine that hosts it, and this repository is public. This workflow has no
+    # pull request trigger: a writer dispatches it, or a tag push reaches it through the
+    # release. The condition stays so that adding one cannot quietly hand a fork that machine.
+    if: >-
+      vars.BB_SONOMA_RUNNER == 'true' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, macOS, sonoma]
+    timeout-minutes: 90
+    steps:
+      # A self-hosted runner's workspace path is its own, not the hosted one the kit was
+      # built against, so the source tree goes where the kit says.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compat-kit-arm64
+          path: ${{ runner.temp }}
+      - name: Unpack, and check the tree is where the tests look for it
+        run: |
+          tar -xzf "$RUNNER_TEMP/kit-arm64.tar.gz" -C "$RUNNER_TEMP"
+          root="$(awk '$1 == "source_root" { print $2 }' "$RUNNER_TEMP/kit/KIT.txt")"
+          if [ "$root" != "$GITHUB_WORKSPACE" ]; then
+            echo "::warning::The kit reads $root; this runner checks out to $GITHUB_WORKSPACE."
+            echo "::warning::Only the smoke step can run. Give the runner that work folder."
+            echo "SMOKE_ONLY=1" >> "$GITHUB_ENV"
+          fi
+      - name: Run the kit
+        run: |
+          if [ -n "${SMOKE_ONLY:-}" ]; then
+            "$RUNNER_TEMP/kit/run.sh" --results "$RUNNER_TEMP/compat-results" --smoke-only
+          else
+            "$RUNNER_TEMP/kit/run.sh" --results "$RUNNER_TEMP/compat-results"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: compat-results-macos-14-arm64
+          path: ${{ runner.temp }}/compat-results
+          retention-days: 14

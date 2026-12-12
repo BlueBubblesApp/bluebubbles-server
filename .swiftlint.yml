@@ -1,0 +1,432 @@
+# The single-shape bans, checked by SwiftLint at build time.
+#
+# Each rule here is one shape a line of code must not take. They report through `swift build`,
+# and so in the editor, rather than only after a full `swift test`. Counted shapes (a ceiling
+# that may only come down) are not here: SwiftLint cannot say "at most N", so those stay rows in
+# Tests/SourcePolicyTests/CodePatternPolicyTests.swift. Why this file exists, how it runs and
+# what it costs: docs/TESTING.md, "Banned patterns".
+#
+# `only_rules`, so SwiftLint enforces these bans and nothing else: style is `swift format`'s,
+# and two formatters disagreeing is worse than one. Every rule is an `error`, so a violation
+# fails the build.
+#
+# An exception is written in one of two ways, and either carries its reason:
+#
+# - a whole file or directory exempt for one reason is an `excluded` path on the rule, with the
+#   reason in a comment on the same line;
+# - one site is `// swiftlint:disable:next <rule> // <reason>` on the line above it.
+#
+# `superfluous_disable_command` fails a disable that suppresses nothing, and
+# `SwiftLintConfigPolicyTests` fails a disable or an excluded path with no reason, an excluded
+# path naming nothing, and any other form of disable.
+#
+# A custom rule's `excluded_match_kinds` decides what it reads: `*prose` leaves out comments and
+# string contents (what code does); `*comments` leaves out comments only (a rule about a
+# literal).
+
+included:
+  - Sources
+  - Helper
+
+only_rules:
+  - force_try
+  - force_cast
+  - deployment_target
+  - superfluous_disable_command
+  - custom_rules
+
+# No `try!`: a thrown error is a crash of the server or, in the helper, of Messages.
+# Fix: use `try` and let the caller handle it, or `do`/`catch` and say what failed.
+force_try: error
+
+# No `as!`: a cast that fails is a crash.
+# Fix: use `as?` with a `guard` that throws or answers the failure.
+force_cast: error
+
+# The floor is macOS 14, so nothing guards a release at or below it.
+# Fix: delete the guard; write a newer one as `if #available(macOS N, *)`.
+# Rule: CLAUDE.md, "The deployment floor is macOS 14 (Sonoma)".
+deployment_target:
+  severity: error
+  macOS_deployment_target: "14.0"
+
+superfluous_disable_command: error
+
+custom_rules:
+
+  no_fatal_error:
+    name: fatalError
+    regex: '\bfatalError\s*\('
+    excluded_match_kinds: &prose
+      [comment, comment.mark, comment.url, doccomment, doccomment.field, string]
+    message: >-
+      No `fatalError(`: the server and the helper report a fault, they do not stop.
+      Fix: throw a `BBError`, or use `preconditionFailure` for a programming error and say why it
+      is unreachable where you disable `no_precondition_failure`.
+      Rule: docs/TESTING.md, "Banned patterns".
+    severity: error
+
+  foundation_lock:
+    name: Foundation lock
+    regex: '\bNS(Recursive)?Lock\b|\bos_unfair_lock'
+    excluded_match_kinds: *prose
+    message: >-
+      Shared mutable state is a `Locked` (an `OSAllocatedUnfairLock` in the helper), never
+      `NSLock`, `NSRecursiveLock` or a raw `os_unfair_lock` beside a `var`.
+      Fix: hold the state in `Locked<State>` and reach it inside `withLock`.
+      Rule: .claude/docs/performance.md, "Locks".
+    severity: error
+
+  unsafe_isolation:
+    name: Unsafe isolation
+    regex: 'nonisolated\s*\(\s*unsafe\s*\)'
+    excluded_match_kinds: *prose
+    message: >-
+      No `nonisolated(unsafe)`: it is a lock that has not been written yet.
+      Fix: hold the value in `Locked<State>`, or an `OSAllocatedUnfairLock` in the helper.
+      Rule: .claude/docs/performance.md, "Locks".
+    severity: error
+
+  unified_logging:
+    name: Unified logging
+    regex: '\b(NSLog|os_log)\s*\('
+    excluded_match_kinds: *prose
+    message: >-
+      No `NSLog` or `os_log`: the server logs through swift-log, so redaction and levels apply,
+      and the helper logs through `HelperLog`.
+      Fix: log through the type's `Logger`, or `HelperLog` in the helper.
+      Rule: CLAUDE.md, "Never log a secret, and never log a person".
+    severity: error
+
+  helper_logging:
+    name: Helper logging
+    regex: '(?<![\w.])(Logger|print|debugPrint)\s*\(|\bos_log|\bNSLog|FileHandle\.standardError'
+    excluded_match_kinds: *prose
+    included: '(^|/)Helper/'
+    excluded:
+      - '(^|/)Helper/HelperShared/HelperLog\.swift$'  # the helper's one logger
+    message: >-
+      The injected helper logs through `HelperLog` and nothing else, so every line is held to the
+      helper's redaction rule.
+      Fix: log through `BlueBubblesHelper.log` or `BlueBubblesFaceTimeHelper.log`.
+      Rule: Helper/CLAUDE.md, "Startup and logging".
+    severity: error
+
+  no_print:
+    name: print
+    regex: '(?<![\w.])print\s*\('
+    excluded_match_kinds: *prose
+    excluded:
+      - '(^|/)Sources/BlueBubblesServer/'  # the command-line executable, whose output is the result
+      - '(^|/)Sources/OpenAPITool/'  # a command-line tool, whose output is the result
+      - '(^|/)Sources/ParityTool/'  # a command-line tool, whose output is the result
+      - '(^|/)Sources/AppcastTool/'  # a command-line tool, whose output is the result
+    message: >-
+      No `print(` outside the command-line executables: a library's output goes through its
+      logger, where the redaction rule and the level apply.
+      Fix: log through the type's `Logger`.
+      Rule: CLAUDE.md, "Never log a secret, and never log a person".
+    severity: error
+
+  no_any_view:
+    name: AnyView
+    regex: '\bAnyView\b'
+    excluded_match_kinds: *prose
+    included: '(^|/)Sources/BlueBubblesApp(Core)?/'
+    message: >-
+      No `AnyView`: a slot takes a generic parameter with a `@ViewBuilder` initializer.
+      Fix: give the view a generic parameter and an `EmptyView` default, as
+      `SettingsSection(_:subtitle:content:trailing:)` does.
+      Rule: Sources/BlueBubblesApp/CLAUDE.md, "Views".
+    severity: error
+
+  view_timer:
+    name: View timer
+    regex: '(?<!\w)Timer\.|TimelineView\(\s*\.periodic'
+    excluded_match_kinds: *prose
+    included: '(^|/)Sources/BlueBubblesApp/Views/'
+    message: >-
+      A view never polls: no `Timer` and no periodic `TimelineView`.
+      Fix: follow the server's stream through a child model, and add the stream on the server if
+      it does not exist.
+      Rule: Sources/BlueBubblesApp/CLAUDE.md, "Live state is followed, never polled".
+    severity: error
+
+  web_view:
+    name: Web view
+    regex: '\bWKWebView'
+    excluded_match_kinds: *prose
+    excluded:
+      - '(^|/)Sources/BlueBubblesApp/Views/APIDocsView\.swift$'  # the API reference window, the one page whose requests the app makes for it
+    message: >-
+      The API reference window is the only page in the app that embeds a web view.
+      Fix: render the content natively, or go through the reference window's relay shape.
+      Rule: Sources/BlueBubblesApp/CLAUDE.md, "The reference window is the only page in this
+      app that can ask for a request".
+    severity: error
+
+  helper_dispatch_default:
+    name: Helper dispatch default
+    regex: '^\s*default\s*:'
+    excluded_match_kinds: *prose
+    included:
+      - '(^|/)Helper/BlueBubblesHelper/HelperDispatch'
+      - '(^|/)Helper/BlueBubblesFaceTimeHelper/FaceTimeDispatch\.swift$'
+      - '(^|/)Helper/BBPrivateAPIContract/HelperAction\.swift$'
+    message: >-
+      The helper dispatch switches and the action budgets have no `default:`, so a command added
+      to the contract does not compile until each end handles it.
+      Fix: handle the case by name.
+      Rule: Helper/CLAUDE.md, "Order of work".
+    severity: error
+
+  swizzling:
+    name: Swizzling
+    regex: '\b(method_exchangeImplementations|method_setImplementation|class_replaceMethod|class_addMethod|imp_implementationWithBlock)\b'
+    excluded_match_kinds: *prose
+    message: >-
+      The helper swizzles nothing: it observes IMCore through notifications and delegates, so a
+      moved selector costs one event rather than Messages.
+      Fix: observe the event through the observation ladder instead.
+      Rule: .claude/docs/private-api.md, "Inbound events: the observation ladder".
+    severity: error
+
+  completion_block:
+    name: Completion block
+    regex: '@convention\(block\)'
+    excluded_match_kinds: *prose
+    included: '(^|/)Helper/'
+    excluded:
+      - '(^|/)Helper/HelperShared/CompletionBridge\.swift$'  # the one door, which declares each block from a `CompletionShape`
+    message: >-
+      A completion block handed to IMCore or TelephonyUtilities is declared in one place: a block
+      declaring more parameters than the callee passes reads a stray register as an object and
+      kills the host app.
+      Fix: call `CompletionBridge.start` or `CompletionBridge.call` with the `CompletionShape` the
+      callee passes, `.none` when nothing it passes is read.
+      Rule: Helper/CLAUDE.md, "Bridging a completion block".
+    severity: error
+
+  helper_bit_cast:
+    name: Bit cast
+    regex: '\bunsafeBitCast\s*\('
+    excluded_match_kinds: *prose
+    included: '(^|/)Helper/'
+    excluded:
+      - '(^|/)Helper/HelperShared/CompletionBridge\.swift$'  # a completion block, cast to the object the invocation bridge takes
+    message: >-
+      `unsafeBitCast` in the helper is a completion block's cast, and that is `CompletionBridge`'s
+      alone: a cast written beside a hand-declared block is how a block of the wrong arity
+      reaches Messages.
+      Fix: call `CompletionBridge.start` or `CompletionBridge.call` with the `CompletionShape` the
+      callee passes.
+      Rule: Helper/CLAUDE.md, "Bridging a completion block".
+    severity: error
+
+  peer_pid:
+    name: Peer pid
+    regex: '\bLOCAL_PEERPID\b'
+    excluded_match_kinds: *prose
+    message: >-
+      Peer identity comes from `LOCAL_PEERTOKEN`, never `LOCAL_PEERPID`, whose pid can be recycled
+      between the read and the check.
+      Fix: read the audit token with `LOCAL_PEERTOKEN`.
+      Rule: Helper/CLAUDE.md, "The sandbox decides where the socket goes".
+    severity: error
+
+  network_transport:
+    name: Network transport
+    regex: '\b(AF_INET6?|NWListener|NWConnection)\b'
+    excluded_match_kinds: *prose
+    included:
+      - '(^|/)Helper/'
+      - '(^|/)Sources/BBPrivateAPI/'
+    message: >-
+      The helper transport is one Unix-domain socket inside the app's container; a network socket
+      cannot identify its peer.
+      Fix: use the existing socket transport.
+      Rule: Helper/CLAUDE.md, "Transport".
+    severity: error
+
+  blocking_main_thread_hop:
+    name: Blocking main-thread hop
+    regex: 'waitUntilDone:\s*true'
+    excluded_match_kinds: *prose
+    message: >-
+      `performSelector(onMainThread:…waitUntilDone: true)` parks a cooperative-pool thread for the
+      length of the call.
+      Fix: post with `waitUntilDone: false` and bridge the answer with a continuation.
+      Rule: .claude/docs/performance.md, "Async boundaries that have already bitten".
+    severity: error
+
+  operating_system_version_check:
+    name: Version check
+    regex: '\bisOperatingSystemAtLeast\b'
+    excluded_match_kinds: *prose
+    message: >-
+      A version is asked with `#available`, never `isOperatingSystemAtLeast`, and nothing guards a
+      release below the macOS 14 floor.
+      Fix: write `if #available(macOS N, *)`, or delete a guard at or below macOS 14.
+      Rule: CLAUDE.md, "The deployment floor is macOS 14 (Sonoma)".
+    severity: error
+
+  chat_guid_parsing:
+    name: Chat GUID parsing
+    regex: 'hasPrefix\("(iMessage|SMS|RCS|any);|split\(separator: ";"|components\(separatedBy: ";"\)'
+    excluded_match_kinds: &comments
+      [comment, comment.mark, comment.url, doccomment, doccomment.field]
+    excluded:
+      - '(^|/)Sources/BBCore/ChatGUID\.swift$'  # the one parser of a chat GUID
+    message: >-
+      A chat GUID is parsed by `ChatGUID` alone: never by its prefix, never split on `;`, because
+      macOS 26 rewrote every prefix to `any`.
+      Fix: use `ChatGUID(_:)`, `ChatGUID.sameChat(_:_:)` or `chat.service_name`.
+      Rule: CLAUDE.md, "Chat GUIDs are not stable and not comparable.".
+    severity: error
+
+  hand_paired_sql_arguments:
+    name: Hand-paired SQL arguments
+    regex: 'SQLPlaceholders|DatabaseValueConvertible\)\?\]|StatementArguments\(|arguments:\s*\[[^\]\n]*,'
+    excluded_match_kinds: *prose
+    included:
+      - '(^|/)Sources/BBIMessage/'
+      - '(^|/)Sources/BBAudit/AuditRepository\.swift$'
+    message: >-
+      A statement with more than one bound value is a GRDB `SQL` literal, each value interpolated
+      where its placeholder is: never text with an argument list assembled beside it, where a
+      value out of order binds to another condition and returns plausible wrong rows.
+      Fix: write the value into an `SQL` literal by interpolation, `SQL.list(_:)` for an `IN`
+      list, and fetch it with `SQLRequest(literal:)` or `db.execute(literal:)`.
+      Rule: .claude/docs/database.md, "A statement and its values are one `SQL` value".
+    severity: error
+
+  user_defaults:
+    name: UserDefaults
+    regex: '\bUserDefaults\b'
+    excluded_match_kinds: *prose
+    message: >-
+      State lives in `app.db` through the settings store, never in `UserDefaults`, which the CLI
+      and a `--config` run cannot see.
+      Fix: declare a setting (the `add-a-setting` skill) and read it through its door.
+      Rule: CLAUDE.md, "Where do I add…?".
+    severity: error
+
+  detached_task:
+    name: Detached task
+    regex: '\bTask\.detached\b'
+    excluded_match_kinds: *prose
+    message: >-
+      No `Task.detached`: it drops the priority, the task-local audit context and any owner that
+      could cancel it.
+      Fix: use an `OwnedTask` (or `onOwnThread` for blocking work).
+      Rule: .claude/docs/performance.md, "Timeouts, waits, retries and long-running tasks each
+      have one door".
+    severity: error
+
+  dispatch_semaphore:
+    name: Semaphore
+    regex: '\bDispatchSemaphore\b'
+    excluded_match_kinds: *prose
+    message: >-
+      No `DispatchSemaphore`: a wait on one parks a thread the cooperative pool needs.
+      Fix: use `awaitContinuation` or `OnceContinuation`.
+      Rule: .claude/docs/performance.md, "Timeouts, waits, retries and long-running tasks each
+      have one door".
+    severity: error
+
+  no_precondition_failure:
+    name: preconditionFailure
+    regex: '\bpreconditionFailure\s*\('
+    excluded_match_kinds: *prose
+    message: >-
+      A `preconditionFailure` is a programming error the build cannot reach; anything data or a
+      person can cause throws.
+      Fix: throw a `BBError`, or disable this rule at the site with the reason the failure is
+      unreachable.
+      Rule: docs/TESTING.md, "Banned patterns".
+    severity: error
+
+  thread_sleep:
+    name: Thread sleep
+    regex: '\bThread\.sleep\b|\busleep\s*\('
+    excluded_match_kinds: *prose
+    message: >-
+      No `Thread.sleep` or `usleep`: either blocks a thread the cooperative pool needs.
+      Fix: use `Task.sleep` through `poll` or `retrying` with a `RetrySchedule`.
+      Rule: .claude/docs/performance.md, "Timeouts, waits, retries and long-running tasks each
+      have one door".
+    severity: error
+
+  offset_identity:
+    name: Offset identity
+    regex: 'id:\s*\\\.offset\b'
+    excluded_match_kinds: *prose
+    included: '(^|/)Sources/BlueBubblesApp(Core)?/'
+    message: >-
+      Rows are identified by the model's id, never by offset.
+      Fix: identify the row by a stable id, or by the element when it is `Hashable`.
+      Rule: Sources/BlueBubblesApp/CLAUDE.md, "Views".
+    severity: error
+
+  audit_record_in_view:
+    name: Audit record in a view
+    regex: '\bAuditEvent\s*\('
+    excluded_match_kinds: *prose
+    included: '(^|/)Sources/BlueBubblesApp/Views/'
+    message: >-
+      A view does not build an audit record: the record is made where the fact is known, behind a
+      door that names the action.
+      Fix: call a verb on the facade (`model.security.recordExport`) that builds the record.
+      Rule: CLAUDE.md, "Where do I add…?".
+    severity: error
+
+  capability_vending_repository:
+    name: Capability vending a repository
+    regex: '\b(var|func)\s+\w+[^\n]*Repository\b'
+    excluded_match_kinds: *prose
+    included:
+      - '(^|/)Sources/BBInterfaces/Capabilities\.swift$'
+      - '(^|/)Sources/BBHandlers/HandlerCapabilities\.swift$'
+      - '(^|/)Sources/BlueBubblesServerCore/Composition/Services/ServiceCapabilities\.swift$'
+    message: >-
+      A capability vends an interface, never a repository: a holder of the repository reads rows
+      and decides for itself what the interface built for it decides.
+      Fix: put the operation on an interface and vend that.
+      Rule: Sources/BBInterfaces/CLAUDE.md, "Capabilities live here (unless only a handler
+      composes them)".
+    severity: error
+
+  named_health_reason_spelled_out:
+    name: Named health reason spelled out
+    regex: 'reason:\s*"(not started|not connected|disabled by configuration|switched off|a service it depends on is switched off)"'
+    excluded_match_kinds: *comments
+    message: >-
+      A reason `ServiceHealth.Reason` names is written as its case: a string literal is `.custom`,
+      so one spelled like a routine reason is not routine, and a screen repeats registry
+      bookkeeping at a person.
+      Fix: write the case (`.notStarted`, `.notConnected`, `.disabledByConfiguration`,
+      `.switchedOff`, `.dependencySwitchedOff`).
+      Rule: .claude/docs/architecture.md, "Health is read on demand and published on report".
+    severity: error
+
+  public_declaration:
+    name: Public declaration
+    regex: '(?<![\w.`#])public\s'
+    excluded_match_kinds: *prose
+    excluded:
+      - '(^|/)Sources/BBAppleScript/AppleScriptMessageSender\.swift$'  # the sender `Tools/send-probe` drives, and `MessageSendError`, which it switches on
+      - '(^|/)Sources/BBAppleScript/AppleScriptRunner\.swift$'  # the runner `Tools/send-probe` hands the sender, and the protocol and value the sender's initializer names
+      - '(^|/)Sources/BBAppleScript/AddressFormatter\.swift$'  # the formatter the sender's initializer takes by default
+      - '(^|/)Sources/BBAppleScript/MessagesScripts\.swift$'  # `supportedServices`, which `Tools/send-probe` prints
+      - '(^|/)Sources/BBCore/ChatGUID\.swift$'  # `ChatGUID`, `ChatMatchPlan` and `MessagingService`, which `Tools/send-probe` reads
+      - '(^|/)Helper/BlueBubblesHelper/HelperMain\.swift$'  # the `@_cdecl` entry point the dylib's bootstrap constructor calls
+      - '(^|/)Helper/BlueBubblesFaceTimeHelper/FaceTimeHelperMain\.swift$'  # the `@_cdecl` entry point the dylib's bootstrap constructor calls
+    message: >-
+      A declaration another target in this package uses is `package`; `public` is only what a
+      separate package links (`Tools/send-probe`) and a helper's C entry point.
+      Fix: write `package`. If a package outside this one really links it, make it `public` in a
+      file that holds that surface, and add that file to this rule's `excluded` list with what
+      links it.
+      Rule: .claude/docs/architecture.md, "`package` shares a declaration; `public` is what
+      leaves the package".
+    severity: error

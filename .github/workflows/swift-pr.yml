@@ -1,0 +1,48 @@
+name: Swift - PR
+
+# The gate for the Swift server. Deliberately fast and secret-free: the Xcode app target is
+# built unsigned, so pull requests from forks run the full build and test suite with no
+# secrets available.
+#
+# The gate itself is `swift-gate.yml`, shared with the release workflow so that the build
+# that ships is held to the same five checks as the pull request that proposed it.
+#
+# Pull requests, the merge queue and a manual dispatch, and nothing else. A push to `master`
+# or `development` starts no run: every Swift run is a pull request or a release, so the
+# runner time and the third-party code a run executes are spent where a change is reviewed.
+# The merge queue's `merge_group` run checks the tree a merge would produce, and the release
+# workflow re-runs this gate on the tagged commit before anything ships. A direct commit or
+# an administrator override that skips both is checked by the next pull request's run.
+
+on:
+  pull_request:
+    # master is the repository default branch; development is where day-to-day PRs
+    # actually land. Gating both means the check runs wherever the work arrives.
+    branches: [master, development]
+    # The Swift server is the repository root, so the filter is "everything except
+    # the Electron tree", which no workflow builds. Negations are evaluated last, so the
+    # '**' above matches first and '!electron/**' then removes it.
+    paths:
+      - '**'
+      - '!electron/**'
+  merge_group:
+  workflow_dispatch:
+
+# Read the repository and nothing else. The gate needs no write access anywhere, and a pull
+# request from a fork is handed a read-only token whatever this says; stating it here makes a
+# same-repository pull request, the merge queue and a dispatch no different.
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request supersedes its previous run rather than queueing behind it.
+  # Keyed by the pull request's NUMBER, not its branch name: concurrency groups are
+  # repository-wide, and two forks pushing a branch called `main` would otherwise cancel each
+  # other's runs. The merge queue and a dispatch get a group of their own and never cancel.
+  group: swift-pr-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Gate
+    uses: ./.github/workflows/swift-gate.yml
