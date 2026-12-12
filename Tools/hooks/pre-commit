@@ -1,0 +1,93 @@
+#!/bin/bash
+#  pre-commit
+#  The checks a commit can afford, run before git records it. Opt-in:
+#
+#     git config core.hooksPath Tools/hooks      # enable, for this checkout
+#     git config --unset core.hooksPath          # disable
+#     git commit --no-verify                     # skip it for one commit
+#
+#  WHY THESE AND NOT THE FIVE. Agents commit as often as people do, so the hook has to be
+#  fast enough that nobody reaches for --no-verify: a few seconds on a warm tree, never a
+#  build and never `swift test`. It runs what reads the change cheaply and fails a commit the
+#  gate would fail anyway:
+#
+#     swift format lint --strict   the staged Swift files under Sources, Tests and Helper,
+#                                  as they are in the index, not the working tree
+#     package-graph/check.py       when a Swift file or Package.swift is staged
+#     bb-docs check                the generated sections, with the bb-docs binary the last
+#                                  build left; skipped, with one line, when there is none
+#     ci/workflow-policy.py        the Swift workflows
+#     ci/version-agreement.py      the macOS floor and the CI Xcode, each declared once
+#
+#  The Python checks and bb-docs read the working tree, so a file staged in part is checked
+#  as it stands on disk. A bb-docs binary older than the sources can disagree with the gate;
+#  `swift build` refreshes it. The gate is the authority: a pass here is not a green PR.
+#
+#  OUTPUT. A failing check prints its own lines, one per problem, then one line naming the
+#  check and the command that fixes it. Nothing is printed for a check that passes.
+#
+#  It loads no `.env`: nothing here reads configuration, and nothing it runs needs a secret.
+
+set -uo pipefail
+
+root="$(git rev-parse --show-toplevel)" || exit 1
+cd "$root" || exit 1
+
+failed=0
+fail() {
+    printf 'pre-commit: %s failed. Fix: %s\n' "$1" "$2"
+    failed=1
+}
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+staged_swift=()
+while IFS= read -r -d '' path; do
+    staged_swift+=("$path")
+done < <(git diff --cached --name-only --diff-filter=ACMR -z -- \
+    'Sources/*.swift' 'Tests/*.swift' 'Helper/*.swift')
+
+graph_inputs="$(git diff --cached --name-only --diff-filter=ACMRD -- '*.swift' 'Package.swift')"
+
+# --- swift format, on the index's copy of each staged file ---------------------------------
+if [ "${#staged_swift[@]}" -gt 0 ]; then
+    git checkout-index --prefix="$scratch/index/" -- "${staged_swift[@]}"
+    cp .swift-format "$scratch/index/.swift-format"
+    if ! (cd "$scratch/index" && swift format lint --strict "${staged_swift[@]}"); then
+        fail "swift format lint" "swift format format --in-place <file>, then git add it"
+    fi
+fi
+
+# --- the module graph ------------------------------------------------------------------------
+if [ -n "$graph_inputs" ]; then
+    if ! output="$(python3 Tools/package-graph/check.py 2>&1)"; then
+        printf '%s\n' "$output"
+        fail "Tools/package-graph/check.py" "declare or drop the dependency each line names in Package.swift"
+    fi
+fi
+
+# --- the generated documentation -------------------------------------------------------------
+if [ -x .build/debug/bb-docs ]; then
+    if ! output="$(.build/debug/bb-docs check 2>&1)"; then
+        printf '%s\n' "$output"
+        fail "bb-docs check" "swift run bb-docs emit, then git add the documents it rewrote"
+    fi
+else
+    echo "pre-commit: bb-docs is not built, so the generated-docs check was skipped (swift build builds it)."
+fi
+
+# --- the workflows, and the versions declared once ---------------------------------------------
+if ! output="$(python3 Tools/ci/workflow-policy.py 2>&1)"; then
+    printf '%s\n' "$output" | grep -v '^workflow-policy: '
+    fail "Tools/ci/workflow-policy.py" "apply the fix each line above names"
+fi
+if ! output="$(python3 Tools/ci/version-agreement.py 2>&1)"; then
+    printf '%s\n' "$output" | grep -v '^version-agreement: '
+    fail "Tools/ci/version-agreement.py" "apply the fix each line above names"
+fi
+
+if [ "$failed" -ne 0 ]; then
+    echo "pre-commit: the commit was not made. To skip these checks once: git commit --no-verify"
+fi
+exit "$failed"

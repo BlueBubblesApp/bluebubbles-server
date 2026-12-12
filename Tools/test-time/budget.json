@@ -1,0 +1,53 @@
+{
+  "about": "The swift test time budget, read by Tools/test-time/budget.py; its header says what each number means and how to move one. per_test_limit_seconds is a test's own wall time; the total is the sum of the bundles' wall times, which is swift test minus its build. Change a number only with a reason, and the baseline only through --update-baseline --reason.",
+  "per_test_limit_seconds": 3.0,
+  "per_test_limit_about": "Three seconds, from the spread measured on a quiet development Mac: the slowest test not on the allowlist took 1.2s on one run and 2.0s on the next, because a test in a busy parallel bundle is charged for the wait. A limit at 2s failed on that noise; one at 3s still catches a test that sleeps or waits out a real timeout of a few seconds, which is what it is for.",
+  "margin": {
+    "about": "The total may exceed the baseline by the larger of the two. Three runs of the same tree on a quiet development Mac measured 29.3s, 29.4s and 29.7s; 15% of that is about 4.5 seconds, room for the spread and for a month of ordinary new tests, and not for one new test that sleeps.",
+    "fraction": 0.15,
+    "minimum_seconds": 4.0
+  },
+  "baseline_profile": "local",
+  "profiles": {
+    "local": {
+      "about": "The development Mac. Its baseline is a measurement; --update-baseline rewrites it.",
+      "scale": 1.0,
+      "baseline": {
+        "test_seconds": 29.7,
+        "measured": "2026-11-28",
+        "machine": "Apple M3 Max, 14 cores, macOS 27.0.1"
+      }
+    },
+    "ci": {
+      "about": "The gate's macos-26 runner: fewer, slower cores. Its scale is an ESTIMATE until a gate run is recorded with --profile ci --update-baseline from that run's uploaded JUnit files; until then the per-test limits are scaled and enforced, and the total is reported with its ratio to the local baseline but not enforced.",
+      "scale": 4.0,
+      "enforce_total": false
+    }
+  },
+  "allowlist": [
+    {
+      "test": "SourcePolicyTests.*",
+      "limit_seconds": 10.0,
+      "reason": "The tree-reading suites share one process, one read and one lex of the tree, and start together, so the bundle saturates every core for its first few seconds and each test is charged for that wait whatever its own cost (about 4.5s here for nearly all of them). A scan's own cost is what `swift test --no-parallel --filter SourcePolicyTests` reports; the slowest is under 3.5s. Ten seconds still catches one scan going slow: the re-export scan took 20s before its substring test."
+    },
+    {
+      "test": "BBToolingTests.ToolDiscoveryTests/interruptedScanKeepsFinishedAnswers()",
+      "limit_seconds": 5.0,
+      "reason": "Real child processes against a real deadline: a scan of two tools, one answering at once and one that sleeps past the scan's two-second bound, proving the answered one is kept when the bound cuts the scan short. The deadline has to outlast a real /bin/sh starting on a loaded runner, so it is not shortened."
+    },
+    {
+      "test": "BBSystemTests.TunnelDropReportingTests/exitIsReportedNotRestarted()",
+      "limit_seconds": 5.0,
+      "reason": "A real daemon has to publish its address, stay up past connect returning, and then exit, so that the exit is a drop after connect and not a failure during it (the test beside it covers that). The two seconds it stays up is that margin on a loaded runner."
+    }
+  ],
+  "history": [
+    {
+      "date": "2026-11-28",
+      "profile": "local",
+      "test_seconds": 29.7,
+      "tests": 6144,
+      "reason": "First baseline: 29.7s of tests on the development Mac, down from 55.4s before the scanner suites' regex prefilters and the lexer's run-at-a-time appends; the median of three quiet runs was 29.4s"
+    }
+  ]
+}

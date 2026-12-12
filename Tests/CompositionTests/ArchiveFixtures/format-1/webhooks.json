@@ -1,0 +1,17 @@
+[
+  {
+    "created_at" : "2026-01-01T00:00:00Z",
+    "events" : "[\"new-message\"]",
+    "follow_redirects" : false,
+    "id" : 1,
+    "url" : "https:\/\/hooks.example.com\/a"
+  },
+  {
+    "created_at" : "2026-01-02T03:04:05Z",
+    "events" : "[\"*\"]",
+    "follow_redirects" : true,
+    "id" : 2,
+    "signing_secret_ref" : "webhook-signing-0001",
+    "url" : "https:\/\/hooks.example.com\/b"
+  }
+]

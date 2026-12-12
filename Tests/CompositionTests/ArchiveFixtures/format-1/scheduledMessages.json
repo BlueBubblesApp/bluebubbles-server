@@ -1,0 +1,22 @@
+[
+  {
+    "created_at" : "2026-01-10T08:00:00Z",
+    "error" : "BB test failure",
+    "id" : 2,
+    "payload" : "eyJjaGF0R3VpZCI6ImFueTstO2NoYXQwMDAwMDAwMDAwMDAwMDAwMDEiLCJtZXNzYWdlIjoiQkIgdGVzdCByZWN1cnJpbmcifQ==",
+    "schedule" : "eyJ0eXBlIjoicmVjdXJyaW5nIiwiaW50ZXJ2YWwiOjEsImludGVydmFsVHlwZSI6ImRhaWx5In0=",
+    "scheduled_for" : "2026-01-15T12:30:00Z",
+    "sent_at" : "2026-01-14T12:30:00Z",
+    "status" : "failed",
+    "type" : "send-message"
+  },
+  {
+    "created_at" : "2026-01-01T00:00:00Z",
+    "first_scheduled_for" : "2026-02-01T09:00:00Z",
+    "id" : 1,
+    "payload" : "eyJjaGF0R3VpZCI6ImFueTstO2NoYXQwMDAwMDAwMDAwMDAwMDAwMDEiLCJtZXNzYWdlIjoiQkIgdGVzdCBzY2hlZHVsZWQifQ==",
+    "scheduled_for" : "2026-02-01T09:00:00Z",
+    "status" : "pending",
+    "type" : "send-message"
+  }
+]

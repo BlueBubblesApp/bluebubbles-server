@@ -1,0 +1,496 @@
+name: Swift - Gate
+
+# The gate itself, in one place, called by both the pull request workflow and the release
+# workflow.
+#
+# It lives in one place so the build that ships is held to the same checks as the pull
+# request that proposed it. A release carrying its own abbreviated copy (`swift build` and
+# `swift test` with no strict flags, no lint, no package-graph check and none of the
+# generated-artifact checks) could go out with a warning-as-error, an OpenAPI document that
+# did not describe the routes, or a `Package.swift` that had stopped matching the imports,
+# all of which a pull request is failed for.
+#
+# A tag is not a pull request, so the re-run is not redundant: the PR check ran against a
+# merge commit, the tag is what is being shipped, and the two are different trees whenever
+# anything landed in between.
+#
+# Everything below is the gate verbatim. Callers add triggers and concurrency; they add no
+# steps, because a step a caller adds is one the other caller does not run, which is how the
+# copy drifted in the first place.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: >-
+          The commit to check out. Empty means the caller's own (the pull request's merge
+          commit); the release passes the SHA its verify job resolved the tag to, so the gate
+          checks exactly what ships even when the release was dispatched from a branch.
+        type: string
+        default: ''
+      clean-resolve:
+        description: >-
+          Resolve every dependency from the network instead of restoring the SwiftPM clone
+          cache. The release sets it, so nothing a previous run saved reaches the build that
+          ships.
+        type: boolean
+        default: false
+
+# Read the repository and nothing else. A called workflow can only narrow what its caller
+# grants, and nothing here writes anywhere: the artifact and cache steps use the runner's own
+# token, not GITHUB_TOKEN.
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test
+    # An Xcode with the macOS 26 SDK is REQUIRED, and that is a compile-time fact, not a
+    # preference: `GlassSurface.swift` calls `glassEffect`, which older SDKs do not declare,
+    # so the app does not build against Xcode 16. Which Xcode each image uses is declared
+    # once, in `.github/actions/select-xcode/action.yml`, and pinned there so a runner-image
+    # default moving cannot change the SDK a release is stamped with. See DEPENDENCIES.md.
+    runs-on: macos-26
+    timeout-minutes: 30
+
+    # A warning is a defect that has not been triaged yet, so it fails the build.
+    #
+    # Without this the count only ever goes up: it reached 237 before anyone looked, and at
+    # that noise floor a genuinely important warning (an `any` annotation that becomes an
+    # error in the next language mode, a discarded `try?`, an `#expect` comparing a
+    # non-optional to nil and therefore asserting nothing) arrives invisible.
+    #
+    # DeprecatedDeclaration is the one group held at warning level, because ONE API cannot
+    # be replaced from inside this repository:
+    #
+    #   * NSArchiver, in the tests that build a typedstream body (AttributedBodyTests and
+    #     MessageSummaryInfoWireTests under Tests/BBSerializationTests, SendHydrationTests
+    #     under Tests/BBInterfacesTests). It is the ONLY writer for the typedstream format
+    #     the decoder parses. NSKeyedArchiver, which the deprecation points at, produces a
+    #     different format and would not exercise the code under test.
+    #
+    # A deprecation with a replacement is fixed at the call site rather than excused, so
+    # this one stays visible in the log; if it is ever resolved, drop the exception rather
+    # than leaving a hole nothing needs.
+    #
+    # Passed to EVERY SwiftPM invocation in this job, not just the build. Flags are part of
+    # the build plan, so a step that omits them recompiles the whole graph a second time.
+    #
+    # It is a LIST, so every use has to split it into words. Leaving it unquoted does that,
+    # and is what SC2086 objected to -- correctly, because an unquoted expansion also GLOBS,
+    # so a flag that ever contained `*` would silently become a filename or vanish. Each
+    # step reads it into an array instead: that splits on purpose and never globs, and the
+    # flags stay declared once rather than six times.
+    env:
+      STRICT: -Xswiftc -warnings-as-errors -Xswiftc -Wwarning -Xswiftc DeprecatedDeclaration
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # The Xcode for this image, and the check that its Swift meets `.swift-version`. Both
+      # live in the action, which every Swift job selects Xcode through.
+      - uses: ./.github/actions/select-xcode
+        with:
+          image: macos-26
+
+      # Dependency CLONES only. `.build` is deliberately not cached, and that is a
+      # correctness fix rather than a tidy-up.
+      #
+      # Library evolution is off, so a public struct's layout is compiled into every module
+      # that stores one. Restoring build products from a previous run (which
+      # `restore-keys: spm-${{ runner.os }}-` did on every miss, from a DIFFERENT commit)
+      # let a PR that changed such a layout link modules built against the old one. It does
+      # not fail the build. It corrupts memory at runtime and surfaces as SIGBUS in an
+      # unrelated test, which reads as a flaky race in whatever the author actually touched.
+      #
+      # Reproduced deliberately: adding one stored property to `ReadOnlyDatabase` and
+      # building incrementally crashed 3 runs of 3, in `CallHistoryRepositoryTests`; the same
+      # change after `swift package clean` passed 3 of 3.
+      #
+      # The path below is also a fix on its own: `~/.cache/org.swift.swiftpm` does not exist
+      # on macOS (SwiftPM caches to `~/Library/Caches/org.swift.swiftpm`), so that entry had
+      # been caching nothing since it was written.
+      #
+      # Cost: a cold `swift build --build-tests` with the clones already present measured 85s
+      # locally. Dependencies are still not re-fetched over the network; only build products
+      # are rebuilt, which is the point.
+      #
+      # NOT FOR A RELEASE. A cache is shared state between runs, and a pull request's run
+      # writes one. GitHub scopes a pull request's cache to its merge ref, so a tag's run
+      # cannot restore it, but a release should not depend on that scoping holding: the
+      # release passes `clean-resolve`, which skips this step, so the build that ships
+      # resolves every pin from the network against the checksums in `Package.resolved` and
+      # the binary targets' manifests, and saves nothing for a later run either.
+      - name: Cache SwiftPM dependency clones
+        if: ${{ !inputs.clean-resolve }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-deps-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+          # Safe to fall back here, unlike for build products: a stale clone cache costs a
+          # fetch for whatever moved, and `swift package resolve` below reconciles it.
+          restore-keys: spm-deps-${{ runner.os }}-
+
+      - name: Resolve dependencies
+        run: swift package resolve
+
+      # Also the banned-pattern lint: the BannedPatterns plugin runs SwiftLint against
+      # .swiftlint.yml before anything compiles, and a violation fails this step. A build-tool
+      # plugin needs no trust flag under `swift build`; its binary is a checksummed release
+      # artifact, fetched by the resolve above and kept by the cache with the clones.
+      - name: Build
+        run: |
+          read -ra swift_flags <<< "$STRICT"
+          swift build --build-tests "${swift_flags[@]}"
+
+      # The static half of the macOS 14 floor, on the products the step above built: every
+      # Mach-O says minos 14.0, no pin declares a higher platform, nothing binds strongly to
+      # a library or a declaration the SDK puts after 14, and every SQL feature is in the
+      # SQLite 14 ships. It runs nothing, so it is the one floor check every pull request can
+      # afford: about 9 seconds on the development Mac. Running the products on an older
+      # release is the job below (macOS 15), the compatibility workflow a release runs
+      # (`swift-compat.yml`) and the Sonoma VM. The self-test first, because a parser that stopped reading a load
+      # command would make the real run pass vacuously.
+      - name: Static compatibility check (macOS 14 floor)
+        run: |
+          python3 Tools/compat/check.py --self-test
+          python3 Tools/compat/check.py
+
+      # The JUnit files are what the budget below reads: per-test and per-bundle wall times.
+      - name: Test
+        run: |
+          read -ra swift_flags <<< "$STRICT"
+          mkdir -p "$RUNNER_TEMP/test-times"
+          swift test --skip-build "${swift_flags[@]}" \
+            --xunit-output "$RUNNER_TEMP/test-times/xunit.xml"
+
+      # The test-time budget (Tools/test-time/budget.py, budget.json): prints the ten slowest
+      # tests on every run, fails on a test over the per-test limit that budget.json does not
+      # list, and reports the total against the baseline. Scaled by the `ci` profile, whose
+      # factor is an estimate until a gate run is recorded as its baseline; until then the
+      # total is a warning here and enforced on the development Mac. Runs after a red Test
+      # too, because the slowest list is most useful when the tests timed out.
+      - name: Test time budget
+        if: success() || failure()
+        run: python3 Tools/test-time/budget.py --xunit "$RUNNER_TEMP/test-times/xunit.xml" --profile ci
+
+      # Kept so the `ci` baseline can be recorded from a real gate run:
+      #   python3 Tools/test-time/budget.py --xunit xunit.xml --profile ci --update-baseline --reason "..."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: test-times
+          path: ${{ runner.temp }}/test-times
+          retention-days: 14
+
+      # The generated API description, its payload schemas, and the fixture ratchet.
+      #
+      # All three run in DEBUG, which is what `swift build` above produced and what the
+      # committed document was generated from. That matters: `AdditiveRoutes.security` and
+      # the FaceTime diagnostics are `#if DEBUG`, so a release build legitimately emits ten
+      # fewer routes. Checking a release build against a debug-generated document would fail
+      # for a reason that has nothing to do with the change under review.
+
+      # Payload schemas are inferred from the committed corpus and committed themselves, so
+      # they drift the moment a fixture is recorded or re-scrubbed. Checked BEFORE the
+      # document, because the document is built from them.
+      - name: Payload schemas match the recorded corpus
+        run: |
+          read -ra swift_flags <<< "$STRICT"
+          swift run "${swift_flags[@]}" bb-openapi infer-schemas --check
+
+      - name: OpenAPI document is current
+        run: |
+          read -ra swift_flags <<< "$STRICT"
+          swift run "${swift_flags[@]}" bb-openapi emit --check
+
+      # Fails when a route without a fixture is not on the known-gaps list, when a listed
+      # route has since been covered (the list may only shrink), or when an entry names a
+      # route that no longer exists.
+      - name: Fixture coverage ratchet
+        run: |
+          read -ra swift_flags <<< "$STRICT"
+          swift run "${swift_flags[@]}" bb-openapi coverage --check
+
+  intel:
+    name: Intel slice
+    # A large share of installs are 2012-2017 Intel Macs running macOS 26 through OpenCore
+    # Legacy Patcher, and until this job existed NOTHING built or ran x86_64 outside a
+    # release tag: every performance number and every green test in this repository came
+    # from Apple silicon. `build-app.sh` asserts the slice EXISTS in the shipped binary; it
+    # cannot assert that the slice compiles from current sources or that it starts.
+    #
+    # This is a BUILD-AND-SMOKE gate, not a test run: `swiftpm-testing-helper` ships
+    # arm64-only, so it cannot `dlopen` an x86_64 test bundle, and `arch -x86_64 swift test`
+    # re-execs it natively and fails with "incompatible architecture". The x86_64 TESTS run
+    # before every release, in `swift-compat.yml`: natively on the `macos-26-intel` image, and
+    # as a kit on `macos-15-intel` through `Tools/compat/test-host.c`, which loads a bundle on
+    # either slice.
+    #
+    # What it does catch: anything that fails to compile for x86_64 (an arm64-only intrinsic,
+    # an availability mistake, a wrong `#if arch`), and a binary that links but cannot start
+    # -- a missing symbol, a bad static initializer, a dylib that is not there.
+    #
+    # Measured locally on an M3 Max: 84 seconds to build the slice with tests.
+    runs-on: macos-26
+    timeout-minutes: 30
+
+    # Declared again rather than inherited: `env` is per-job, and `$STRICT` in a job that
+    # does not set it expands to nothing, which would have made this build silently
+    # non-strict while looking identical to the one above.
+    env:
+      STRICT: -Xswiftc -warnings-as-errors -Xswiftc -Wwarning -Xswiftc DeprecatedDeclaration
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/select-xcode
+        with:
+          image: macos-26
+
+      # Idempotent: a no-op where Rosetta is already installed, which it is on GitHub's
+      # arm64 macOS images. Kept explicit so a runner image that drops it fails here, with
+      # this line naming the reason, rather than in the smoke step with a confusing error.
+      - name: Ensure Rosetta is available
+        run: softwareupdate --install-rosetta --agree-to-license || true
+
+      # `--build-tests` so the test sources compile for x86_64 too. They cannot be RUN here,
+      # but a test file that does not compile for Intel is still a broken Intel build.
+      - name: Build the x86_64 slice
+        run: |
+          read -ra swift_flags <<< "$STRICT"
+          swift build --arch x86_64 --build-tests "${swift_flags[@]}"
+
+      # The binary has to START, not merely link. `--help` exercises dynamic linking, every
+      # static initializer, and the argument layer, and exits without touching the database
+      # or opening a socket.
+      - name: The Intel binary runs
+        run: arch -x86_64 .build/x86_64-apple-macosx/debug/bluebubbles-server --help
+
+  # The one run on an older release that every pull request pays for: macOS 15, the oldest
+  # release a hosted image still runs, where Foundation, SQLite, the sockets and the Security
+  # framework are each a release behind the gate's. Plain `swift test`, built with that
+  # image's newest Xcode: no kit and no strict flags. Warnings are the build-and-test job's,
+  # on the Xcode a release is stamped with; a warning only an older compiler emits is not a
+  # finding about macOS 15.
+  #
+  # The other compatibility runs (the gate's own products as a kit on macOS 15, both Intel
+  # images, the self-hosted Sonoma runner) are `swift-compat.yml`, which a release calls
+  # beside this gate and a person dispatches by hand. A pull request never waits on them;
+  # a release waits on both. macOS 14 has no
+  # hosted image; the Sonoma VM (`Tools/compat/vm-stage.sh`) covers it before a release and
+  # after a macOS or Xcode update. See "Checked against the macOS 14 floor" in
+  # `.claude/docs/workflow.md`.
+  test-macos-15:
+    name: Test on macOS 15
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # The newest Xcode the macos-15 image carries, whose macOS 26 SDK is older than the
+      # gate's; the action says what that means for a failure here.
+      - uses: ./.github/actions/select-xcode
+        with:
+          image: macos-15
+
+      # Skipped for a release, as in the build-and-test job.
+      - name: Cache SwiftPM dependency clones
+        if: ${{ !inputs.clean-resolve }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-deps-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: spm-deps-${{ runner.os }}-
+
+      - name: Resolve dependencies
+        run: swift package resolve
+
+      - name: Build
+        run: swift build --build-tests
+
+      - name: Test
+        run: swift test --skip-build
+
+  lint:
+    name: Format
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/select-xcode
+        with:
+          image: macos-26
+      - name: swift-format
+        run: swift format lint --strict --recursive Sources Tests Helper
+
+      # Package.swift declares the module graph, and this holds it to the code and to its
+      # direction: no target may declare a dependency it never imports (which silently
+      # widens what it is ALLOWED to import) or import a module it never declares (which
+      # compiles only while some other target happens to pull it in), and no target may
+      # reach, through any chain of dependencies, what the layering table in the script
+      # forbids it.
+      #
+      # None of that is visible to the compiler, so `swift build` passing proves nothing here.
+      #
+      # It lives in this job rather than the build job because it needs only the manifest:
+      # `swift package dump-package` evaluates it without resolving or compiling anything,
+      # so it fails in seconds instead of behind a full build.
+      - name: Package graph matches the imports
+        run: python3 Tools/package-graph/check.py
+
+  tools:
+    name: Phase 0 tooling
+    # These run on Linux because they are plain Node and Python, and keeping them off the
+    # macOS runners is cheaper and faster.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Conformance recorder self-test
+        run: node Tools/conformance-recorder/selftest.mjs
+
+      - name: chat.db fixture generator self-test
+        run: python3 Tools/chatdb-fixtures/generate.py --self-test
+
+      # The package-graph check itself. Its import scanner and its layer check are the parts
+      # with real risk: a regex that quietly stopped matching `@_exported import struct X.Y`,
+      # or a closure that stopped following an edge, would turn the check in the lint job
+      # into one that always passes. Runs here because it needs no Swift toolchain: the
+      # layer cases are graphs written out by hand.
+      - name: Package graph checker self-test
+        run: python3 Tools/package-graph/check.py --self-test
+
+      # The fast-loop selector reuses that checker's reading of the manifest. Its risk is the
+      # opposite one: a selection that drops a dependent target tells an agent its change is
+      # tested when half of what it reaches never ran.
+      - name: Affected-tests selector self-test
+        run: python3 Tools/package-graph/affected-tests.py --self-test
+
+      # The test-time budget's JUnit reader and its checks. A reader that stopped finding the
+      # test cases would make the budget in the build job pass on an empty run.
+      - name: Test-time budget self-test
+        run: python3 Tools/test-time/budget.py --self-test
+
+      # The local dependency-update report. It runs on a person's Mac, never here, so this is
+      # the one place its logic is exercised before someone relies on what it prints.
+      - name: Dependency update report self-test
+        run: python3 Tools/deps/update.py --self-test
+
+      # The Swift workflows themselves: pinned actions from the allowlist, read-only tokens,
+      # no schedule or branch push, no persisted credential, secrets only in the release, no
+      # event text spliced into a script. The self-test first, because it breaks a copy of a
+      # workflow for each rule; a rule that stopped firing would make the real run pass
+      # vacuously. See "The workflow policy" in .claude/docs/workflow.md.
+      - name: Workflow policy
+        run: |
+          python3 Tools/ci/workflow-policy.py --self-test
+          python3 Tools/ci/workflow-policy.py
+
+      # Every spelling of the macOS floor agrees with Package.swift, and no document or
+      # script names the Xcode `.github/actions/select-xcode` declares.
+      - name: Version agreement
+        run: |
+          python3 Tools/ci/version-agreement.py --self-test
+          python3 Tools/ci/version-agreement.py
+
+      # Every release's header dump has a header for every class hosts.conf names (or the gap
+      # is listed in docs/headers/pending-dumps.txt), and the selector matrix in
+      # docs/MACOS_COMPATIBILITY.md is what the dumps and the helpers' selectors render.
+      - name: Header dumps and the selector matrix
+        run: |
+          python3 Tools/private-api/compare-releases.py --self-test
+          python3 Tools/private-api/compare-releases.py --check-dumps
+          python3 Tools/private-api/compare-releases.py --matrix --check
+
+      # Everything in this repository that is NOT Swift was unlinted, and it is not a small
+      # or unimportant surface: the packaging scripts sign and ship the app, and the Python
+      # tools generate the route fixture, the chat.db fixtures and the compatibility matrix.
+      # A shell script fails at the line it reaches, so a typo in a branch nobody takes on a
+      # local run waits until a release to be found. `sign-app.sh` shipped a loop over an
+      # unmatched glob that silently signed nothing.
+      #
+      # Both linters are pinned so a new release of either cannot fail a build that changed
+      # neither of them, and pinned by HASH so a replaced file on the index cannot run here:
+      # `--require-hashes` refuses any wheel whose SHA-256 the requirements file does not
+      # list, and `--only-binary` refuses an sdist, whose build would run code at install.
+      - name: Install the shell and Python linters
+        run: pip install --require-hashes --only-binary ':all:' -r Tools/ci/lint-requirements.txt
+
+      # `-x --source-path=SCRIPTDIR` so the private-api scripts' `source .../lib.sh` is
+      # followed rather than reported as unreadable: that file defines most of what they
+      # call, and without it every one of them looks full of undefined functions. The git
+      # hooks are named as git runs them, with no extension, so they are listed by directory.
+      - name: shellcheck
+        run: |
+          find Packaging Tools -name '*.sh' -not -path '*/.build/*' -print0 \
+            | xargs -0 shellcheck -x --source-path=SCRIPTDIR
+          find Tools/hooks -type f -print0 | xargs -0 shellcheck -x --source-path=SCRIPTDIR
+
+      # A deliberately narrow rule set: syntax errors, pyflakes (an undefined name, an
+      # unused import), bugbear, and the one file-handle rule. Style rules are left out on
+      # purpose. The point is to catch a script that is broken, not to make a commit that
+      # touched no Python fail on a preference.
+      - name: ruff
+        run: ruff check Tools --exclude '**/.build' --select E9,F,B,SIM115
+
+      # The workflows' own shell. The step above lints the standalone scripts, and the
+      # argument it makes — "a shell script fails at the line it reaches, so a typo in a
+      # branch nobody takes on a local run waits until a release to be found" — applies
+      # hardest to the ~150 lines of inline shell that ONLY ever run on a tag: the keychain
+      # import, the disk image, the appcast commit. actionlint runs shellcheck over every
+      # `run:` block, and checks the workflow schema while it is there.
+      #
+      # The release tarball, checked against the SHA-256 the project's own checksums file
+      # published for it, and nothing else is run: no download script, which would be
+      # unpinned code fetched at run time. The hash was read from
+      # `actionlint_1.7.12_checksums.txt` on the v1.7.12 release, and agrees with the digest
+      # GitHub records for the asset. To move the version, change both lines together. 1.7.12
+      # is the first that knows the `macos-26`, `macos-26-intel` and `macos-15-intel` labels;
+      # the self-hosted runner's own label is declared in `.github/actionlint.yaml`.
+      - name: actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color .github/workflows/swift-*.yml
+
+      # Two separate SwiftPM packages that no workflow built. One of them links a
+      # main-package target BY PATH, so a change here can break it and nothing would say
+      # so until somebody reached for it — which, for the observation probe, is during a
+      # macOS beta, the moment there is least time to fix it. Built, not tested: neither
+      # has tests, and pretending otherwise is how this rots again.
+      - name: The out-of-tree tool packages still build
+        run: |
+          for package in Tools/observation-probe Tools/send-probe; do
+            echo "==> $package"
+            swift build --package-path "$package"
+          done

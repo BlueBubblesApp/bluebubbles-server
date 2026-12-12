@@ -1,0 +1,15 @@
+[
+  {
+    "id" : 1,
+    "identifier" : "fcm-token-0001",
+    "last_active_at" : "2026-01-04T05:06:07Z",
+    "name" : "Test Phone",
+    "public_key" : "AAECAw==",
+    "supported_codecs" : "[\"legacy-v1\"]"
+  },
+  {
+    "id" : 2,
+    "identifier" : "fcm-token-0002",
+    "name" : "Test Tablet"
+  }
+]
