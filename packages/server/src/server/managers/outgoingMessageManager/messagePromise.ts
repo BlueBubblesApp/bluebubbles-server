@@ -1,7 +1,7 @@
 import { Server } from "@server";
 import { Chat } from "@server/databases/imessage/entity/Chat";
 import { Message } from "@server/databases/imessage/entity/Message";
-import { getFilenameWithoutExtension, isEmpty, isNotEmpty, onlyAlphaNumeric } from "@server/helpers/utils";
+import { getFilenameWithoutExtension, isEmpty, isNotEmpty, onlyAlphaNumeric, waitMs } from "@server/helpers/utils";
 import { AttributedBodyUtils } from "@server/utils/AttributedBodyUtils";
 
 export class MessagePromiseRejection extends Error {
@@ -99,11 +99,27 @@ export class MessagePromise {
     }
 
     async emitMessageMatch(sentMessage: Message) {
-        // If we have a sent message and we have a tempGuid, we need to emit the message match event
-        if (sentMessage && isNotEmpty(this.tempGuid)) {
-            Server().httpService.sendCache.remove(this.tempGuid);
-            await Server().emitMessageMatch(sentMessage, this.tempGuid);
+        if (!sentMessage || isEmpty(this.tempGuid)) return;
+        Server().httpService.sendCache.remove(this.tempGuid);
+
+        if (sentMessage.chats?.[0]?.guid?.trim()) {
+            return Server().emitMessageMatch(sentMessage, this.tempGuid);
         }
+
+        // Messages can save the message before its chat join. Retry only the lookup, never the send.
+        for (const delay of [0, 100, 250]) {
+            if (delay) await waitMs(delay);
+            const saved = await Server()
+                .iMessageRepo.getMessage(sentMessage.guid, true, true)
+                .catch(() => null);
+            if (!saved?.chats?.[0]?.guid?.trim()) continue;
+
+            sentMessage.chats = saved.chats;
+            return Server().emitMessageMatch(saved, this.tempGuid);
+        }
+
+        // The send response still acknowledges the message. Don't broadcast an unusable new-message.
+        Server().log("Skipping outgoing message match without a chat GUID", "warn");
     }
 
     async emitMessageError(sentMessage: Message) {
