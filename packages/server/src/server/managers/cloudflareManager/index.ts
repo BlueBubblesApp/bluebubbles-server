@@ -52,8 +52,9 @@ export class CloudflareManager extends Loggable {
     }
 
     private async connectHandler(): Promise<string> {
+        let cleanup: () => void;
         // eslint-disable-next-line no-async-promise-executor
-        return new Promise(async (resolve, reject) => {
+        return new Promise<string>(async (resolve, reject) => {
             try {
                 const port = Server().repo.getConfig("socket_port") as string;
                 if (this.proc && !this.proc?.process?.killed) {
@@ -62,43 +63,48 @@ export class CloudflareManager extends Loggable {
                 }
 
                 this.log.debug("Starting Cloudflare Tunnel...");
-                this.proc = new ProcessSpawner({
+                const proc: ProcessSpawner = new ProcessSpawner({
                     command: this.daemonPath,
                     args: ["tunnel", "--url", `localhost:${port}`, "--config", this.cfgPath, "--pidfile", this.pidPath],
                     verbose: true,
                     logTag: "CloudflareDaemon",
-                    onOutput: data => this.handleData(data),
+                    onOutput: data => {
+                        if (this.proc === proc) this.handleData(data);
+                    },
                     restartOnNonZeroExit: true,
-                    restartOnNonZeroExitCondition: _ => !this.isRateLimited,
+                    restartOnNonZeroExitCondition: _ => this.proc === proc && !this.isRateLimited,
                     waitForExit: false,
                     storeOutput: false
                 });
 
-                this.on("new-url", url => resolve(url));
-                this.on("error", err => {
-                    // Ignore certain errors
-                    if (typeof err === "string") {
-                        if (err.includes("Thank you for trying Cloudflare Tunnel.")) return;
-                    }
-
+                this.proc = proc;
+                this.once("new-url", resolve);
+                const onError = (err: any) => {
+                    if (typeof err === "string" && err.includes("Thank you for trying Cloudflare Tunnel.")) return;
                     reject(err);
-                });
-
-                setTimeout(() => {
+                };
+                this.on("error", onError);
+                const timeout = setTimeout(() => {
                     reject(new Error("Failed to connect to Cloudflare after 2 minutes..."));
-                }, 1000 * 60 * 2); // 2 minutes
-
-                await this.proc.execute();
+                }, 1000 * 60 * 2);
+                cleanup = () => {
+                    clearTimeout(timeout);
+                    this.off("new-url", resolve);
+                    this.off("error", onError);
+                };
+                await proc.execute();
             } catch (ex) {
                 reject(ex);
             }
-        });
+        }).finally(() => cleanup?.());
     }
 
     async stop() {
         this.currentProxyUrl = null;
-        if (!this.proc) return;
-        await this.proc.kill();
+        // Detach before signalling: a signal exit has a null code, which the spawner retries.
+        const proc = this.proc;
+        this.proc = null;
+        await proc?.kill();
     }
 
     setProxyUrl(url: string) {
@@ -182,6 +188,7 @@ export class CloudflareManager extends Loggable {
     }
 
     emitError(err: any) {
-        this.emit("error", err);
+        if (this.listenerCount("error")) this.emit("error", err);
+        else this.log.warn(String(err));
     }
 }
