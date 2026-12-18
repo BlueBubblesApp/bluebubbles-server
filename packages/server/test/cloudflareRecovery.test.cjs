@@ -1,0 +1,174 @@
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const test = require("node:test");
+const ts = require("typescript");
+
+const first = "https://first.trycloudflare.com";
+const second = "https://second.trycloudflare.com";
+
+// Exercise the real spawner, manager and service without starting a daemon or making network requests.
+function fixture() {
+    const children = [];
+    const timers = new Map();
+    const config = { proxy_service: "Cloudflare", socket_port: 1234 };
+    const repo = { getConfig: key => config[key], setConfig: (key, value) => (config[key] = value) };
+    const axios = { head: async () => ({ status: 200 }) };
+    const spawn = () => {
+        const child = Object.assign(new EventEmitter(), {
+            stdout: new EventEmitter(), stderr: new EventEmitter(),
+            kill: () => child.emit("exit", null, "SIGTERM"),
+            announce: url => child.stderr.emit("data", `INF | ${url} |`)
+        });
+        children.push(child);
+        return child;
+    };
+    class Loggable extends EventEmitter {
+        log = { debug() {}, info() {}, warn() {}, error() {} };
+    }
+    const imports = {
+        path: require("node:path"), axios, child_process: { spawn },
+        "@server": { Server: () => ({ repo }) },
+        "@server/fileSystem": { FileSystem: { resources: "/unused" } },
+        "@server/helpers/utils": {
+            isEmpty: x => !x, isNotEmpty: Boolean, onlyAlphaNumeric: x => x, waitMs: async () => {}
+        },
+        "@server/lib/logging/Loggable": { Loggable }, "./logging/Loggable": { Loggable }
+    };
+    function load(file) {
+        const source = readFileSync(join(__dirname, "../src/server", file + ".ts"), "utf8");
+        const { outputText } = ts.transpileModule(source, {
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true }
+        });
+        const exports = {};
+        new Function("exports", "require", "setTimeout", "clearTimeout", outputText)(
+            exports, name => imports[name], (fn, ms) => timers.set(fn, ms) && fn, fn => timers.delete(fn)
+        );
+        return exports;
+    }
+    imports["@server/lib/ProcessSpawner"] = load("lib/ProcessSpawner");
+    imports["@server/managers/cloudflareManager"] = load("managers/cloudflareManager/index");
+    imports["../proxy"] = load("services/proxyServices/proxy");
+    const { CloudflareService } = load("services/proxyServices/cloudflareService/index");
+    const service = new CloudflareService();
+    const tick = () => {
+        const timer = [...timers.keys()].find(fn => timers.get(fn) === 300000);
+        assert.ok(timer);
+        timers.delete(timer);
+        return timer();
+    };
+    const start = async () => {
+        const pending = service.start();
+        children[0].announce(first);
+        await pending;
+    };
+    return { service, children, config, timers, axios, tick, start };
+}
+
+test("stop suppresses signal respawn and old output, while a real crash still republishes", async () => {
+    const { service, children, config, timers, start } = fixture();
+    await start();
+    await service.disconnect();
+    assert.equal(children.length, 1);
+    assert.equal(timers.size, 0);
+    const pending = service.start();
+    await new Promise(setImmediate);
+    children[1].announce(second);
+    await pending;
+    children[0].announce(first);
+    assert.equal(service.url, second);
+    children[1].emit("exit", 1);
+    assert.equal(children.length, 3);
+    children[2].announce(first);
+    assert.equal(config.server_address, first);
+    assert.equal(service.manager.listenerCount("new-url"), 1);
+    assert.equal(timers.size, 1);
+});
+
+test("healthy tunnel repairs a stale published address without rotating", async () => {
+    const { children, config, axios, tick, start } = fixture();
+    await start();
+    config.server_address = second;
+    axios.head = async (url, options) => {
+        assert.equal(url, first);
+        assert.deepEqual(options, { timeout: 10000, maxRedirects: 0, proxy: false });
+    };
+    await tick();
+    assert.equal(config.server_address, first);
+    assert.equal(children.length, 1);
+});
+
+test("persistent missing DNS renews once and publishes the replacement", async () => {
+    const { children, config, axios, tick, start } = fixture();
+    await start();
+    axios.head = async url => {
+        if (url !== "https://api.trycloudflare.com") throw { code: "ENOTFOUND" };
+    };
+    await tick();
+    assert.equal(children.length, 1);
+    const recovery = tick();
+    await new Promise(setImmediate);
+    assert.equal(children.length, 2);
+    await new Promise(setImmediate);
+    children[1].announce(second);
+    await recovery;
+    assert.equal(config.server_address, second);
+    await tick();
+    await tick();
+    assert.equal(children.length, 2);
+});
+
+test("transient failure, origin errors and offline control do not renew", async () => {
+    const { children, axios, tick, start } = fixture();
+    await start();
+    for (const error of [{ code: "ENOTFOUND" }, null, { response: { status: 502 } },
+        { code: "ETIMEDOUT" }, { code: "ENOTFOUND" }, { code: "ENOTFOUND" }]) {
+        axios.head = async () => { if (error) throw error; };
+        await tick();
+    }
+    assert.equal(children.length, 1);
+});
+
+test("a probe finishing after disconnect cannot publish or restart", async () => {
+    const { children, service, config, timers, axios, tick, start } = fixture();
+    await start();
+    config.server_address = second;
+    axios.head = () => service.disconnect();
+    await tick();
+    assert.equal(config.server_address, second);
+    assert.equal(children.length, 1);
+    assert.equal(timers.size, 0);
+});
+
+test("rate limiting and switching providers prevent recovery after a Cloudflare 530", async () => {
+    const { service, children, config, axios, tick, start } = fixture();
+    await start();
+    let controls = 0;
+    axios.head = async url => {
+        if (url === first) throw { response: { status: 530 } };
+        if (++controls === 2) config.proxy_service = "Other";
+    };
+    service.manager.isRateLimited = true;
+    await tick();
+    await tick();
+    assert.equal(children.length, 1);
+    service.manager.isRateLimited = false;
+    await tick();
+    assert.equal(controls, 2);
+    assert.equal(children.length, 1);
+});
+
+test("a clean reconnect keeps the listener for subsequent daemon URL changes", async () => {
+    const { service, children, config, start } = fixture();
+    await start();
+    children[0].kill = () => children[0].emit("exit", 0);
+    await service.disconnect();
+    const pending = service.start();
+    await new Promise(setImmediate);
+    children[1].announce(second);
+    await pending;
+    children[1].emit("exit", 1);
+    children[2].announce(first);
+    assert.equal(config.server_address, first);
+});

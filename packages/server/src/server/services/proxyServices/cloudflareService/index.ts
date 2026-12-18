@@ -1,3 +1,5 @@
+import axios from "axios";
+import { Server } from "@server";
 import { CloudflareManager } from "@server/managers/cloudflareManager";
 import { Proxy } from "../proxy";
 
@@ -9,6 +11,10 @@ export class CloudflareService extends Proxy {
     connectPromise: Promise<string>;
 
     lastError: string;
+
+    private healthTimer: NodeJS.Timeout;
+
+    private nextRecovery = 0;
 
     constructor() {
         super({
@@ -65,10 +71,15 @@ export class CloudflareService extends Proxy {
             this.manager.on("new-url", async url => {
                 this.url = url;
 
-                // 5 second delay to allow DNS records to update
-                setTimeout(() => {
-                    this.applyAddress(this.url);
-                }, 5000);
+                this.monitor(url);
+                // Proxy.start publishes the initial URL. A daemon respawn bypasses start.
+                if (!this.connectPromise && this.canStart()) {
+                    try {
+                        await this.applyAddress(url);
+                    } catch (error) {
+                        this.log.warn(`Failed to publish Cloudflare address: ${error}`);
+                    }
+                }
             });
 
             this.manager.on("needs-restart", async _ => {
@@ -86,6 +97,44 @@ export class CloudflareService extends Proxy {
         return this.url;
     }
 
+    private monitor(url: string, failures = 0) {
+        clearTimeout(this.healthTimer);
+        if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(url)) return;
+
+        const timer = setTimeout(async () => {
+            const active = () => this.healthTimer === timer && this.url === url && this.canStart();
+            if (!active()) return;
+
+            // No credentials or redirects. Allow time for initial DNS propagation.
+            const options = { timeout: 10000, maxRedirects: 0, proxy: false as const };
+            try {
+                await axios.head(url, options);
+                failures = 0;
+                if (active() && Server().repo.getConfig("server_address") !== url) await this.applyAddress(url);
+            } catch (err: any) {
+                // Do not rotate on timeouts, origin errors or a general network outage.
+                const stale = err.code === "ENOTFOUND" || err.response?.status === 530;
+                failures = stale ? failures + 1 : 0;
+            }
+
+            if (active() && failures >= 2 && Date.now() >= this.nextRecovery) {
+                try {
+                    // Confirm the provisioning host is reachable before retiring the current tunnel.
+                    await axios.head("https://api.trycloudflare.com", { ...options, validateStatus: code => code < 500 });
+                    if (active() && !this.connectPromise && !this.manager.isRateLimited && !this.manager.isRestarting) {
+                        this.nextRecovery = Date.now() + 60 * 60 * 1000;
+                        this.log.warn("Cloudflare tunnel address repeatedly unreachable. Renewing tunnel.");
+                        await this.start();
+                    }
+                } catch (error) {
+                    this.log.debug(`Cloudflare tunnel recovery deferred: ${error}`);
+                }
+            }
+            if (active()) this.monitor(url, failures);
+        }, 5 * 60 * 1000);
+        this.healthTimer = timer;
+    }
+
     /**
      * Disconnect from Cloudflare
      */
@@ -96,7 +145,8 @@ export class CloudflareService extends Proxy {
 
         try {
             if (this.manager) {
-                this.manager.removeAllListeners();
+                clearTimeout(this.healthTimer);
+                this.healthTimer = null;
                 await this.manager.stop();
             }
         } finally {
