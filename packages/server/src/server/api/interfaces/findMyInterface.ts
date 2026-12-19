@@ -72,7 +72,8 @@ export class FindMyInterface {
 
     static async refreshFriends(openFindMyApp = true): Promise<FindMyLocationItem[]> {
         const papiEnabled = Server().repo.getConfig("enable_private_api") as boolean;
-        if (papiEnabled && isMinBigSur && !isMinSonoma) {
+        const friendsFromHelper = papiEnabled && isMinBigSur && !isMinSonoma;
+        if (friendsFromHelper) {
             checkPrivateApiStatus();
             const result = await Server().privateApi.findmy.refreshFriends();
             const refreshLocations = result?.data?.locations ?? [];
@@ -82,10 +83,15 @@ export class FindMyInterface {
             Server().findMyCache.addAll(refreshLocations);
         }
 
-        // No matter what, open the Find My app.
+        // Otherwise, open the Find My app.
         // Don't await because it should update in the background.
         // Location updates get emitted as an event as they come in.
-        if (openFindMyApp) {
+        //
+        // Skip it when the helper provides the friends (macOS 11 to 13): they come from fmfd
+        // through Messages, and once the Find My app has run, fmfd attributes its connections
+        // to com.apple.findmy. mDNSResponder then refuses its lookups (DNS Error: NoAuth,
+        // fmfd lacks the socket-delegate entitlement), so friends stop updating until a reboot.
+        if (openFindMyApp && !friendsFromHelper) {
             this.refreshLocationsAccessibility();
         }
 
