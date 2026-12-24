@@ -1,0 +1,7 @@
+# actionlint's configuration, read by the gate's tools job.
+#
+# The custom label of the self-hosted Sonoma runner `swift-compat.yml` targets. actionlint
+# knows GitHub's hosted labels and refuses any other as a typo unless it is listed here.
+self-hosted-runner:
+  labels:
+    - sonoma
