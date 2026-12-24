@@ -1,0 +1,479 @@
+name: Swift - Release
+
+# Cuts a release from a `vX.Y.Z` or `vX.Y.Z-beta.N` tag: universal build, signed, notarized, stapled, packaged
+# as a DMG, with a signed appcast entry and a DRAFT GitHub release.
+#
+# Draft rather than published: a human still presses the button.
+#
+# WHAT IS SHIPPED IS ONE COMMIT. The verify job resolves the tag to a SHA, and every job after
+# it checks out that SHA, not `github.ref`. A dispatch runs from a branch, so `github.ref` is
+# that branch; checking it out would test and ship the branch while the guards below had
+# checked the tag. The SHA also holds still if the tag is moved while the release runs.
+#
+# THE SECRETS ARE THE `release` ENVIRONMENT'S, AND THE `release` JOB IS THE ONLY ONE IN IT.
+# Every other job reads the repository and nothing else, and the called gate and compatibility
+# workflows are handed no secrets. A repository secret is readable by ANY workflow file on ANY
+# branch a writer pushes, which is how a stolen token becomes a stolen signing key: push a
+# branch whose workflow names the secret. An environment secret is released only to a job that
+# names the environment, after the environment's own rules pass. So the seven secrets below
+# are stored on the `release` environment and nowhere else, and that environment requires a
+# reviewer. Both halves are repository settings this file cannot make true, and a secret that
+# is also a repository secret is still readable the old way.
+#
+# INSIDE THE JOB, NOTHING THIRD-PARTY RUNS BESIDE A SECRET. The build runs first, with no
+# secret in its environment and no signing identity on the machine: it evaluates every
+# dependency's manifest, runs a build-tool plugin and a downloaded linter. The Developer ID
+# certificate is imported after it, and the Sparkle private key is given only to steps that
+# run `bb-appcast` as a binary that build already produced.
+on:
+  push:
+    # The second pattern is a pre-release, `v1.3.0-beta.1`; `verify` checks its shape.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build, e.g. v1.2.3'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Never two releases for one TAG at once, however each was started: a tag push and a
+  # dispatch for the same tag share a group. Cancel-in-progress is deliberately OFF: a
+  # half-finished release that has already submitted to Apple should finish, not be killed.
+  group: swift-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------------------------------
+  # Everything that can reject the release runs FIRST, before any secret is touched and
+  # before Apple sees anything. A tag that should not have been pushed fails here in seconds.
+  # ---------------------------------------------------------------------------------------
+  verify:
+    name: Verify the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The ancestry check needs history and the tags. A shallow clone makes
+          # `merge-base` fail on every tag, which would look like the guard working when it
+          # is merely broken.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The tag arrives through the environment, never spliced into the script: a dispatch
+      # input is free text. It must look like a version before anything uses it, so every
+      # later step can quote it without care.
+      - name: Resolve the tag
+        id: version
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          TAG="$REQUESTED_TAG"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::'$TAG' is not a release tag (vX.Y.Z, or vX.Y.Z-pre.N)."
+            exit 1
+          fi
+          if ! SHA="$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}")"; then
+            echo "::error::There is no tag $TAG in this repository. Push it, then re-run."
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=${TAG#v}"
+            echo "sha=$SHA"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG at $SHA"
+
+      # The fetch is anonymous: the repository is public, and the checkout above keeps no
+      # credential for later steps.
+      - name: The tag must be an ancestor of the default branch
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          SHA: ${{ steps.version.outputs.sha }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          git fetch origin "$DEFAULT" --depth=0
+
+          # Without this, anyone able to push a tag can ship arbitrary code: a tag on a
+          # feature branch would build and release code that never passed review.
+          if ! git merge-base --is-ancestor "$SHA" "origin/$DEFAULT"; then
+            echo "::error::$TAG is not an ancestor of $DEFAULT."
+            echo "::error::Tags must be cut from the default branch. Merge first, then tag."
+            exit 1
+          fi
+          echo "$TAG is an ancestor of $DEFAULT."
+
+      # Read from the tagged commit, not the working tree: a dispatch checks out its branch.
+      - name: The tag must match Packaging/VERSION
+        env:
+          TAG_VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.version.outputs.sha }}
+        run: |
+          FILE_VERSION="$(git show "$SHA:Packaging/VERSION" | tr -d '[:space:]')"
+
+          # The bundle takes its version from this file, so a disagreement ships a DMG named
+          # for one version containing another, and Sparkle then offers an update that
+          # installs to a version the user already has.
+          if [ "$TAG_VERSION" != "$FILE_VERSION" ]; then
+            echo "::error::Tag says $TAG_VERSION, Packaging/VERSION says $FILE_VERSION."
+            echo "::error::Update Packaging/VERSION on the default branch, then re-tag."
+            exit 1
+          fi
+          echo "Tag and Packaging/VERSION agree on $TAG_VERSION."
+
+  # ---------------------------------------------------------------------------------------
+  # The gate, re-run against the tagged commit. The PR check ran against a merge commit,
+  # which is not what is being shipped.
+  # ---------------------------------------------------------------------------------------
+  # The SAME gate a pull request runs, not an abbreviation of it. `swift-gate.yml` is the
+  # single definition and both workflows call it, so the release cannot quietly hold itself
+  # to a lower bar than the PR did. `clean-resolve` keeps the dependency cache a pull
+  # request's run writes out of the build that ships; see that step in the gate.
+  gate:
+    name: Gate
+    needs: verify
+    uses: ./.github/workflows/swift-gate.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+      clean-resolve: true
+
+  # The compatibility kit, on the tagged commit: the products the gate's Xcode builds, run on
+  # macOS 15 and on both Intel images, and on the self-hosted Sonoma runner when one is
+  # registered. It runs beside the gate, and nothing below starts until both have passed, so
+  # a build that fails on an older release or on Intel is never signed or published. The
+  # maintainer's Sonoma VM run (Tools/compat/vm-stage.sh) is the macOS 14 half.
+  compat:
+    name: Compatibility
+    needs: verify
+    uses: ./.github/workflows/swift-compat.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+      clean-resolve: true
+
+  release:
+    name: Build, sign, notarize
+    needs: [verify, gate, compat]
+    runs-on: macos-26
+    timeout-minutes: 90
+    # Where the secrets are. The job waits here for the environment's reviewer, after the
+    # gate and the compatibility kit have passed and before any secret is read.
+    environment: release
+    # The one job that writes: it drafts the GitHub release and pushes the appcast.
+    permissions:
+      contents: write
+    steps:
+      # No credential is left in `.git/config`. Every step below runs code from the build
+      # (SwiftPM manifests and plugins, the packaging scripts), and a persisted token would
+      # hand each of them write access to the repository. The appcast push authenticates
+      # itself, in its own step.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The gate's Xcode, so the build that ships is the one the gate checked.
+      - uses: ./.github/actions/select-xcode
+        with:
+          image: macos-26
+
+      # -------------------------------------------------------------------------------
+      # THE BUILD, BEFORE ANY SECRET. This step has no `env:` on purpose, and the signing
+      # identity is not imported until after it. A build runs code this repository did not
+      # write: each dependency's `Package.swift`, the banned-pattern plugin and the linter
+      # binary it downloads. Whatever that code can read, a compromised dependency can
+      # take, so there is nothing here for it to read.
+      #
+      # The public key is the committed one. It used to be derived from the private key in
+      # this step, which put the private key in the build's environment for the sake of a
+      # value that is public; the step below proves the two still match.
+      # -------------------------------------------------------------------------------
+      - name: Build the app
+        run: |
+          SPARKLE_PUBLIC_KEY="$(tr -d '[:space:]' < Packaging/SPARKLE_PUBLIC_KEY)"
+          export SPARKLE_PUBLIC_KEY
+          # The build refuses an empty key rather than noting it: an install without one can
+          # never verify an update, and the repair would itself be an update.
+          Packaging/build-app.sh --output "$RUNNER_TEMP/package" --require-sparkle-key
+
+          # `bb-appcast`, built now so the steps that hold the private key run a finished
+          # binary and never a build.
+          swift build --product bb-appcast
+          BB_APPCAST="$(swift build --show-bin-path)/bb-appcast"
+          {
+            echo "SPARKLE_PUBLIC_KEY=$SPARKLE_PUBLIC_KEY"
+            echo "BB_APPCAST=$BB_APPCAST"
+          } >> "$GITHUB_ENV"
+
+      # Before Apple sees anything. The bundle above trusts the committed public key, and the
+      # appcast entry below is signed with the secret: if the two are not a pair, every
+      # install of this release rejects every later update, and nothing says so until then.
+      - name: The signing key must be the one the build trusts
+        env:
+          SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
+        run: |
+          DERIVED="$("$BB_APPCAST" public-key)"
+          if [ "$DERIVED" != "$SPARKLE_PUBLIC_KEY" ]; then
+            echo "::error::SPARKLE_EDDSA_PRIVATE_KEY is not the key Packaging/SPARKLE_PUBLIC_KEY names."
+            echo "::error::Fix whichever is wrong; shipping this build would end auto-update."
+            exit 1
+          fi
+          echo "The signing key matches Packaging/SPARKLE_PUBLIC_KEY."
+
+      # -------------------------------------------------------------------------------
+      # Signing identity, in a temporary keychain that is deleted at the end of the job.
+      # Imported HERE, after the build, so no build step ever runs beside it. `-T` names
+      # `codesign` as the one program the key answers to; `-A`, which this used, answered
+      # to any program on the runner.
+      # -------------------------------------------------------------------------------
+      - name: Import the Developer ID certificate
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          CERT_PATH="$RUNNER_TEMP/certificate.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$P12_PASSWORD" -T /usr/bin/codesign \
+            -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          # -s SETS the search list. The default keychain must be re-listed alongside it or
+          # nothing else on the runner can reach its own keychain items.
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          rm -f "$CERT_PATH"
+
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+            | grep 'Developer ID Application' | head -1 | sed 's/.*"\(.*\)"/\1/')"
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No Developer ID Application identity in the imported certificate."
+            exit 1
+          fi
+          # Written to the environment, not echoed: the identity string contains the team ID.
+          echo "SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "Imported a Developer ID Application identity."
+
+      - name: Sign
+        run: |
+          Packaging/sign-app.sh \
+            --app "$RUNNER_TEMP/package/BlueBubbles.app" \
+            --identity "$SIGNING_IDENTITY"
+
+      - name: Notarize and staple
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+        run: |
+          Packaging/notarize-app.sh --app "$RUNNER_TEMP/package/BlueBubbles.app"
+
+      - name: Build the DMG
+        id: dmg
+        run: |
+          # `--require-layout` fails the release if Finder could not arrange the window,
+          # rather than shipping an image that opens as a plain two-row list with no
+          # indication the app is meant to be dragged into Applications.
+          # `--require-signature` fails it if the payload is unsigned, which on this path
+          # could only mean the signing step above silently did nothing. See make-dmg.sh.
+          DMG="$(Packaging/make-dmg.sh \
+            --app "$RUNNER_TEMP/package/BlueBubbles.app" \
+            --output "$RUNNER_TEMP/package/BlueBubbles-${{ needs.verify.outputs.version }}.dmg" \
+            --require-layout \
+            --require-signature \
+            | tail -1)"
+          echo "path=$DMG" >> "$GITHUB_OUTPUT"
+
+      # The DMG is signed AND notarized. Gatekeeper assesses a signed image on open exactly
+      # as it assesses an app on launch, and a signed-but-unnotarized image is refused with
+      # the same "damaged" dialog (measured with `spctl --type open`: `Unnotarized Developer
+      # ID`). The app inside already carries its own stapled ticket from the step above; this
+      # gives the download one too.
+      - name: Sign the DMG
+        run: |
+          codesign --force --timestamp --sign "$SIGNING_IDENTITY" "${{ steps.dmg.outputs.path }}"
+          codesign --verify --verbose=2 "${{ steps.dmg.outputs.path }}"
+
+      - name: Notarize and staple the DMG
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+        run: |
+          Packaging/notarize-app.sh --app "${{ steps.dmg.outputs.path }}"
+
+      # The release notes are written ONCE, here, and both the appcast and the GitHub
+      # release use them: Sparkle's update window shows what the release page shows.
+      # GitHub generates them from the merged pull requests since the previous tag, and
+      # GitHub renders the Markdown to HTML too, so no converter is installed on the runner.
+      - name: Write the release notes
+        id: notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --method POST "repos/${{ github.repository }}/releases/generate-notes" \
+            -f tag_name="${{ needs.verify.outputs.tag }}" \
+            --jq .body > "$RUNNER_TEMP/notes.md"
+          gh api --method POST /markdown \
+            -f mode=gfm -f context="${{ github.repository }}" \
+            -F text=@"$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/notes.html"
+          # An empty page would render as an empty update window, which reads as broken;
+          # the release still ships, with the history link as the notes.
+          if [ ! -s "$RUNNER_TEMP/notes.html" ]; then
+            echo "::warning::GitHub produced no release notes for this tag"
+            rm -f "$RUNNER_TEMP/notes.html"
+          fi
+          echo "markdown=$RUNNER_TEMP/notes.md" >> "$GITHUB_OUTPUT"
+          echo "html=$RUNNER_TEMP/notes.html" >> "$GITHUB_OUTPUT"
+
+      # The feed is on the `appcast` branch, alone. The default branch takes changes only
+      # through a reviewed pull request, which this workflow's token cannot satisfy, so a feed
+      # kept there would be refused after the release was already drafted.
+      #
+      # ABSENT AND UNREACHABLE ARE DIFFERENT. `ls-remote --exit-code` answers 2 when there is
+      # no such branch, which is the first release; anything else that is not 0 fails here. A
+      # failed read taken for "no feed yet" would publish a feed holding only this release.
+      - name: Fetch the published appcast
+        run: |
+          rm -f appcast.xml
+          status=0
+          git ls-remote --exit-code --heads origin refs/heads/appcast > /dev/null || status=$?
+          case "$status" in
+            0)
+              git fetch --no-tags origin refs/heads/appcast
+              git show FETCH_HEAD:appcast.xml > appcast.xml
+              echo "APPCAST_PARENT=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
+              ;;
+            2)
+              echo "There is no appcast branch yet; this release starts the feed."
+              echo "APPCAST_PARENT=" >> "$GITHUB_ENV"
+              ;;
+            *)
+              echo "::error::Could not read the appcast branch (git answered $status)."
+              exit 1
+              ;;
+          esac
+
+      - name: Update the appcast
+        env:
+          SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
+        run: |
+          VERSION="${{ needs.verify.outputs.version }}"
+          TAG="${{ needs.verify.outputs.tag }}"
+          URL="https://github.com/${{ github.repository }}/releases/download/$TAG/BlueBubbles-$VERSION.dmg"
+          # The number Sparkle compares against an install's CFBundleVersion, read from the
+          # bundle that ships rather than recomputed, so the two cannot disagree. Without it
+          # the entry carried the marketing version, which compares as older than every
+          # installed build, and no update was ever offered.
+          BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \
+            "$RUNNER_TEMP/package/BlueBubbles.app/Contents/Info.plist")"
+
+          EXTRA_ARGS=()
+          if [ -f "${{ steps.notes.outputs.html }}" ]; then
+            EXTRA_ARGS+=(--notes "${{ steps.notes.outputs.html }}")
+          fi
+          # A pre-release version (anything with a hyphen: 1.3.0-beta.1) goes on the beta
+          # channel, which only installs with Receive Beta Releases on ever see. A release
+          # carries no channel and reaches everyone, beta testers included.
+          case "$VERSION" in
+            *-*) EXTRA_ARGS+=(--channel beta) ;;
+          esac
+          # The binary the build step produced: this step holds the private key, so it runs
+          # nothing that builds.
+          "$BB_APPCAST" add \
+            --appcast appcast.xml \
+            --short-version "$VERSION" \
+            --version "$BUILD" \
+            --artifact "${{ steps.dmg.outputs.path }}" \
+            --url "$URL" \
+            --full-release-notes-link "https://github.com/${{ github.repository }}/releases" \
+            "${EXTRA_ARGS[@]}"
+
+          # Verified against the committed PUBLIC key, the one baked into the bundle, before
+          # anything is published. A signature that
+          # does not verify produces a release nobody can auto-update to, and the symptom
+          # appears weeks later with nothing in any log.
+          "$BB_APPCAST" verify \
+            --appcast appcast.xml \
+            --short-version "$VERSION" \
+            --version "$BUILD" \
+            --artifact "${{ steps.dmg.outputs.path }}" \
+            --public-key "$SPARKLE_PUBLIC_KEY"
+
+
+      - name: Draft the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PRERELEASE=()
+          case "${{ needs.verify.outputs.version }}" in
+            *-*) PRERELEASE=(--prerelease) ;;
+          esac
+          gh release create "${{ needs.verify.outputs.tag }}" \
+            "${{ steps.dmg.outputs.path }}" \
+            --draft \
+            --title "BlueBubbles Server ${{ needs.verify.outputs.version }}" \
+            --notes-file "${{ steps.notes.outputs.markdown }}" \
+            "${PRERELEASE[@]}" \
+            --repo "${{ github.repository }}"
+
+      # Ordered AFTER the release is drafted on purpose: a push refused here leaves the
+      # artifacts uploaded and only the feed to add, rather than costing both Apple
+      # submissions and drafting nothing.
+      #
+      # The one step that pushes, so the one step that holds a credential for git. The
+      # checkout persisted none, and the token goes to the `git` that needs it as a one-off
+      # `-c http.<url>.extraheader`, the header the checkout action itself would have
+      # written, so it is never on disk and no later step can find it.
+      #
+      # The commit is built from the feed alone, on top of the commit the feed was read from,
+      # and the push is never forced. If another release published in between, the push is
+      # refused, and that release's entry is not lost.
+      - name: Publish the appcast
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$basic"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          blob="$(git hash-object -w appcast.xml)"
+          tree="$(printf '100644 blob %s\tappcast.xml\n' "$blob" | git mktree)"
+          parent=()
+          if [ -n "$APPCAST_PARENT" ]; then
+            if [ "$tree" = "$(git rev-parse "$APPCAST_PARENT^{tree}")" ]; then
+              echo "The appcast did not change."
+              exit 0
+            fi
+            parent=(-p "$APPCAST_PARENT")
+          fi
+          commit="$(git commit-tree "$tree" ${parent[@]+"${parent[@]}"} \
+            -m "chore: appcast for $TAG")"
+
+          if ! git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basic" \
+            push origin "$commit:refs/heads/appcast"; then
+            echo "::error::Could not push the appcast branch. The release is drafted and its"
+            echo "::error::artifacts are uploaded; add this release's entry to appcast.xml there."
+            exit 1
+          fi
+          echo "Published the feed for $TAG."
+      - name: Clean up the keychain
+        if: always()
+        run: |
+          # `always()`, so a failed notarization does not leave a signing identity unlocked
+          # on the runner.
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true

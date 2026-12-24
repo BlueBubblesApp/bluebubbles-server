@@ -1,0 +1,378 @@
+{
+  "Helper/BlueBubblesFaceTimeHelper/FaceTimeDispatch.swift" : {
+    "FaceTimeDispatch.route(for:on:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 62
+      },
+      "reason" : "the FaceTime helper's action table: one case per action, read top to bottom"
+    }
+  },
+  "Helper/BlueBubblesHelper/HelperDispatch.swift" : {
+    "HelperDispatch.route(for:on:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 197
+      },
+      "reason" : "the helper's action table: one case per action, read top to bottom"
+    }
+  },
+  "Helper/BlueBubblesHelper/IMCoreAttachments.swift" : {
+    "IMFileTransfers.register(path:chatGUIDHint:)" : {
+      "kind" : "debt",
+      "measures" : {
+        "lines" : 67
+      },
+      "reason" : "staging the file, creating the transfer and registering it with the daemon are three steps; split with a live run from the dev bundle, which is the only proof of helper code"
+    }
+  },
+  "Helper/BlueBubblesHelper/IMCoreBridge+Sending.swift" : {
+    "IMCoreBridge.sendSticker(_:)" : {
+      "kind" : "debt",
+      "measures" : {
+        "lines" : 72
+      },
+      "reason" : "building the sticker transfer and composing the message around it are separate steps; split with a live run from the dev bundle"
+    }
+  },
+  "Helper/BlueBubblesHelper/IMCoreConversations.swift" : {
+    "CKConversation.send(_:newComposition:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`newComposition` is the second argument of the selector this wraps, passed straight through; it is that selector's value, not a behavior of the wrapper"
+    }
+  },
+  "Helper/BlueBubblesHelper/IMCoreMessages.swift" : {
+    "IMMessageBuilder.sticker(text:fileTransferGUIDs:guid:associatedGUID:associatedType:range:summaryInfo:threadIdentifier:)" : {
+      "kind" : "debt",
+      "measures" : {
+        "parameters" : 8
+      },
+      "reason" : "the association (GUID, type, range) travels together and is one value; split with a live run from the dev bundle"
+    }
+  },
+  "Helper/HelperShared/HelperStartup.swift" : {
+    "HelperStartup.start(host:name:log:eventRung:capabilities:dispatch:describeError:startsClient:onLoad:onLaunch:)" : {
+      "kind" : "debt",
+      "measures" : {
+        "parameters" : 10
+      },
+      "reason" : "the host's identity and its callbacks are a description of the helper, one value both helpers build; split with a live run from the dev bundle"
+    }
+  },
+  "Sources/BBAppStore/InterfacesSchema.swift" : {
+    "InterfacesSchema.registerSchemaBeforeTimestampRename(in:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 74
+      },
+      "reason" : "a released migration step, and migrations are append-only: it may not be edited, so it may not be split"
+    }
+  },
+  "Sources/BBAppStore/WebhookRepository.swift" : {
+    "WebhookRepository.update(id:url:events:followRedirects:signingSecret:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`followRedirects` is a column's new value, nil for unchanged, like `url` and `events` beside it; it chooses no behavior"
+    },
+    "WebhookRepository.upsert(url:events:followRedirects:signingSecret:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`followRedirects` is a column's value, nil so a re-registration that does not mention it keeps the operator's choice; it chooses no behavior"
+    }
+  },
+  "Sources/BBCore/AsyncPrimitives.swift" : {
+    "AsyncSequence.debounce(for:bufferingPolicy:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "nesting" : 6
+      },
+      "reason" : "an async operator whose depth is the stream, the forwarding task, its loop and the per-element timer; pulling the timer out would part the cancel from the sleep it races"
+    }
+  },
+  "Sources/BBCore/DebugLaunchFlags.swift" : {
+    "DebugLaunchFlags.honored(_:in:isHonored:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`isHonored` is the build's answer injected so a test can ask both, defaulting to the real one; no caller chooses a behavior with it"
+    },
+    "DebugLaunchFlags.ignored(_:in:isHonored:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`isHonored` is the build's answer injected so a test can ask both, defaulting to the real one; no caller chooses a behavior with it"
+    }
+  },
+  "Sources/BBCore/Polling.swift" : {
+    "retrying(_:within:previousFailures:clock:isolation:_:until:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "parameters" : 7
+      },
+      "reason" : "the one retry door: the schedule, the deadline, the count to resume from, the clock and the isolation each carry a different fact, and the two closures are the work and its test"
+    }
+  },
+  "Sources/BBExport/ZipArchive.swift" : {
+    "ZipMembers.members(in:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 66
+      },
+      "reason" : "a byte-level reader of a ZIP central directory, one record after another at fixed offsets"
+    }
+  },
+  "Sources/BBHTTPAPI/MultipartStreamReader.swift" : {
+    "MultipartStreamReader.consume(_:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 63
+      },
+      "reason" : "a streaming parser's state machine: one case per state, each consuming bytes and moving to the next"
+    }
+  },
+  "Sources/BBHandlers/FaceTimeHandlers.swift" : {
+    "FaceTimeHandlers.registerEnhanced(into:context:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 75
+      },
+      "reason" : "a route registration list: one closure per FaceTime route, read top to bottom"
+    }
+  },
+  "Sources/BBHandlers/StickerHandlers.swift" : {
+    "StickerHandlers.register(into:context:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 66
+      },
+      "reason" : "a route registration list: one closure per sticker route, read top to bottom"
+    }
+  },
+  "Sources/BBHandlers/WriteHandlers+AppMessages.swift" : {
+    "WriteHandlers.registerAppMessages(into:context:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 75
+      },
+      "reason" : "a route registration list: one closure per app-message route, read top to bottom"
+    }
+  },
+  "Sources/BBIMessageModel/MessageFilter.swift" : {
+    "MessageFilter.parse(statement:arguments:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 72
+      },
+      "reason" : "the table of statement shapes `/message/query` accepts, one shape per case, read top to bottom"
+    }
+  },
+  "Sources/BBInterfaces/AdminInterface.swift" : {
+    "AdminInterface.createWebhook(url:events:followRedirects:signingSecret:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`followRedirects` is the webhook's value, nil so a re-registration that does not mention it keeps the operator's choice; it chooses no behavior"
+    },
+    "AdminInterface.updateWebhook(id:url:events:followRedirects:signingSecret:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`followRedirects` is the webhook's new value, nil for unchanged, like `url` and `events` beside it; it chooses no behavior"
+    }
+  },
+  "Sources/BBInterfaces/ChatInterface+Administration.swift" : {
+    "ChatInterface.checkChatBackgroundsSupported(majorVersion:reported:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`reported` is the helper's measurement, nil when it has not reported; a fact about the Mac that the gate weighs, not a mode"
+    },
+    "ChatInterface.checkScreenUnknownSendersSupported(majorVersion:reported:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`reported` is the helper's measurement, nil when it has not reported; a fact about the Mac that the gate weighs, not a mode"
+    }
+  },
+  "Sources/BBInterfaces/FindMyInterface+Serialization.swift" : {
+    "FindMyInterface.cachedDevices(encrypted:read:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`encrypted` is this Mac's answer injected beside `read` so a test can ask both, defaulting to the real one; no caller chooses a behavior with it"
+    }
+  },
+  "Sources/BBInterfaces/MessageSender.swift" : {
+    "MessageSender.checkEmojiReactionSupported(majorVersion:reported:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`reported` is the helper's measurement, nil when it has not reported; a fact about the Mac that the gate weighs, not a mode"
+    },
+    "MessageSender.checkFormatting(_:text:majorVersion:reported:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`reported` is the helper's measurement, nil when it has not reported; a fact about the Mac that the gate weighs, not a mode"
+    }
+  },
+  "Sources/BBInterfaces/PollInterface.swift" : {
+    "PollInterface.checkPollsSupported(majorVersion:reported:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`reported` is the helper's measurement, nil when it has not reported; a fact about the Mac that the gate weighs, not a mode"
+    }
+  },
+  "Sources/BBInterfaces/SendLaterInterface.swift" : {
+    "SendLaterInterface.checkSendLaterSupported(majorVersion:schemaRecordsSchedules:reported:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`reported` is the helper's measurement, nil when it has not reported; a fact about the Mac that the gate weighs, not a mode"
+    }
+  },
+  "Sources/BBMedia/Blurhash.swift" : {
+    "Blurhash.transform(pixels:width:height:componentsX:componentsY:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "nesting" : 9
+      },
+      "reason" : "a numeric kernel: the nested loops are the transform, over components and then pixels"
+    }
+  },
+  "Sources/BBOpenAPI/OpenAPIDocument+Components.swift" : {
+    "OpenAPIDocument.components()" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 171
+      },
+      "reason" : "declarative data: the document's shared schemas, one after another"
+    }
+  },
+  "Sources/BBOpenAPI/OpenAPIDocument+Operations.swift" : {
+    "OpenAPIDocument.operation(for:id:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 70
+      },
+      "reason" : "declarative data: one route's operation object, assembled key by key from its requirements"
+    }
+  },
+  "Sources/BBOpenAPI/OpenAPIDocument+Responses.swift" : {
+    "OpenAPIDocument.responses(for:operationID:unauthenticated:needsHelper:tier:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 136
+      },
+      "reason" : "declarative data: one route's response objects, one status code after another"
+    },
+    "OpenAPIDocument.subscriptionResponse(tier:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 64
+      },
+      "reason" : "declarative data: the 402 response object and its example"
+    }
+  },
+  "Sources/BBPrivateAPI/DylibInjector.swift" : {
+    "DylibInjector.verify(hostIsAppleSilicon:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`hostIsAppleSilicon` is this Mac's processor injected so a test can ask both, defaulting to the real one; no caller chooses a behavior with it"
+    }
+  },
+  "Sources/BBProxy/TunnelMachine.swift" : {
+    "TunnelMachine.handle(_:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 77
+      },
+      "reason" : "a state machine: one case per event, each a transition read top to bottom"
+    }
+  },
+  "Sources/BBRouteContract/RouteInput.swift" : {
+    "BodyDocumentation.json(_:example:required:batch:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 2
+      },
+      "reason" : "a factory for a documentation record: `required` and `batch` are two of the record's fields, not behaviors of the function"
+    }
+  },
+  "Sources/BBServiceKit/ManifestField.swift" : {
+    "ManifestField.flag(_:whenUnreadable:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`whenUnreadable` is the toggle's default answer, a value the field carries like its key; it chooses no behavior of this function"
+    }
+  },
+  "Sources/BBServiceKit/ServiceMachine.swift" : {
+    "ServiceMachine.handle(_:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "decisions" : 17,
+        "lines" : 103
+      },
+      "reason" : "a state machine: one case per event, each a transition read top to bottom"
+    }
+  },
+  "Sources/BlueBubblesApp/Views/Components/GlassSurface.swift" : {
+    "View.prominentGlassButton(when:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "a view modifier's condition, the shape SwiftUI's own conditional modifiers take; the default is the common placement"
+    }
+  },
+  "Sources/BlueBubblesApp/Views/Firebase/FirebaseSetupSheets.swift" : {
+    "ProjectPicker.row(id:title:subtitle:icon:enabled:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "flags" : 1
+      },
+      "reason" : "`enabled` is the row's state, drawn like its title and icon; it chooses no behavior"
+    }
+  },
+  "Sources/BlueBubblesServerCore/Composition/AuditWiring.swift" : {
+    "AuditAccessControlBridge.record(_:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 61
+      },
+      "reason" : "maps each access-control event onto its audit kind, summary and metadata, one case per event"
+    }
+  },
+  "Sources/BlueBubblesServerCore/Composition/ServerComposition.swift" : {
+    "ServerComposition.assemble(storage:options:)" : {
+      "kind" : "whole",
+      "measures" : {
+        "lines" : 62
+      },
+      "reason" : "the composition root's order of assembly, already a sequence of named steps; splitting it further would hide the order, which is the point"
+    }
+  }
+}

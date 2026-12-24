@@ -1,0 +1,117 @@
+{
+ "Helper/BBPrivateAPIContract/WireCodec.swift": [
+  {
+   "declaration": "var.parameter type",
+   "reason": "The `as type: T.Type` argument is how a call site names `T` when nothing else infers it.",
+   "usr": "param-type-decode(_:as:)-s:20BBPrivateAPIContract10WireReaderV6decode_2asxAA0C3KeyO_xmtKAA0C7CodableRzlF"
+  },
+  {
+   "declaration": "var.parameter type",
+   "reason": "The `as type: T.Type` argument is how a call site names `T` when nothing else infers it.",
+   "usr": "param-type-decodeList(_:as:)-s:20BBPrivateAPIContract10WireReaderV10decodeList_2asSayxGAA0C3KeyO_xmtKAA0C7CodableRzlF"
+  },
+  {
+   "declaration": "var.parameter type",
+   "reason": "The `as type: T.Type` argument is how a call site names `T` when nothing else infers it.",
+   "usr": "param-type-optionalDecode(_:as:)-s:20BBPrivateAPIContract10WireReaderV14optionalDecode_2asxSgAA0C3KeyO_xmtKAA0C7CodableRzlF"
+  }
+ ],
+ "Helper/HelperShared/CompletionBridge.swift": [
+  {
+   "declaration": "var.parameter isolation",
+   "reason": "The `isolated (any Actor)? = #isolation` parameter is never read by name: it runs the body on the caller's actor, so the IMCore invoke runs on the main thread for a `@MainActor` caller instead of the cooperative pool.",
+   "usr": "param-isolation-call(_:_:leading:shape:timeout:isolation:)-s:12HelperShared16CompletionBridgeO4call__7leading5shape7timeout9isolationAA0C5ReplyVyXl_SSSayypGAA0C5ShapeOs8DurationVScA_pSgYitYaFZ"
+  }
+ ],
+ "Sources/BBCore/OneAtATime.swift": [
+  {
+   "declaration": "var.parameter isolation",
+   "reason": "The `isolated (any Actor)? = #isolation` parameter is never read by name: it runs the body on the caller's actor, so `operation` can use the caller's state.",
+   "usr": "param-isolation-run(isolation:_:)-s:6BBCore10OneAtATimeC3run9isolation_xScA_pSgYi_xyYaKXEtYaKlF"
+  }
+ ],
+ "Sources/BBCore/Polling.swift": [
+  {
+   "declaration": "var.parameter isolation",
+   "reason": "The `isolated (any Actor)? = #isolation` parameter is never read by name: it runs the body on the caller's actor, so `attempt` runs where `retrying` promises it does.",
+   "usr": "param-isolation-retrying(_:within:previousFailures:clock:isolation:_:until:)-s:6BBCore8retrying_6within16previousFailures5clock9isolation_5untilxAA13RetryScheduleV_s8DurationVSgSiq_ScA_pSgYixSiYaKXESbxXEtYaK12_Concurrency5ClockR_AkJRt_r0_lF"
+  }
+ ],
+ "Sources/BBInterfaces/RequestValues.swift": [
+  {
+   "declaration": "function.method.instance parsedInteger(_:)",
+   "reason": "The body-integer read that `RequestValuePolicyTests` and `Sources/BBHandlers/AGENTS.md` direct a handler to use; no handler reads a body integer today.",
+   "usr": "s:12BBInterfaces13RequestValuesV13parsedIntegerySiSgSSF"
+  }
+ ],
+ "Sources/BBSettings/SecretSettings.swift": [
+  {
+   "declaration": "var.parameter isolation",
+   "reason": "The `isolated (any Actor)? = #isolation` parameter is never read by name: it runs the body on the caller's actor, so staging runs synchronously inside the store's write lane.",
+   "usr": "param-isolation-commit(_:isolation:around:)-s:10BBSettings14SecretSettingsV6commit_9isolation6aroundShySSGSayAC5WriteVG_ScA_pSgYiyyYaKXEtYaKF"
+  }
+ ],
+ "Sources/BlueBubblesApp/Views/AuditLogView.swift": [
+  {
+   "declaration": "var.instance selection",
+   "reason": "`$selection` is the `Table(rows, selection:)` binding; Periphery does not count a projected binding as a read.",
+   "usr": "s:14BlueBubblesApp12AuditLogViewV9selection33_84BFF7D8297821DBAA4E9F971F6B693BLL10Foundation4UUIDVSgvp"
+  }
+ ],
+ "Sources/BlueBubblesApp/Views/Firebase/FirebaseCredentialsCard.swift": [
+  {
+   "declaration": "var.instance isReplacingCredentials",
+   "reason": "`$isReplacingCredentials` drives `DisclosureGroup(isExpanded:)`; Periphery does not count a projected binding as a read.",
+   "usr": "s:14BlueBubblesApp23FirebaseCredentialsCardV011isReplacingE033_D68862B1FC463EC49E30FEC3809680FELLSbvp"
+  }
+ ],
+ "Sources/BlueBubblesApp/Views/Firebase/FirebaseManageCard.swift": [
+  {
+   "declaration": "var.instance pendingRemoteRestart",
+   "reason": "`$pendingRemoteRestart` is the `pending:` binding of the optimistic remote-restart switch; Periphery does not count a projected binding as a read.",
+   "usr": "s:14BlueBubblesApp18FirebaseManageCardV20pendingRemoteRestart33_4A3C916D68708366E4BB635E51DDA6CCLLSbSgvp"
+  }
+ ],
+ "Sources/BlueBubblesApp/Views/Firebase/FirebaseView.swift": [
+  {
+   "declaration": "var.instance path",
+   "reason": "`$path` is the `NavigationStack(path:)` binding; Periphery does not count a projected binding as a read.",
+   "usr": "s:14BlueBubblesApp12FirebaseViewV4path33_E5CA43F19F7A9961E990FFB015E2B5A5LLSay0abC4Core0D6DetailOGvp"
+  }
+ ],
+ "Sources/BlueBubblesApp/Views/MCPConnectGuide.swift": [
+  {
+   "declaration": "var.instance pendingStdioBridge",
+   "reason": "`$pendingStdioBridge` is the `pending:` binding of the optimistic Allow Claude Desktop switch; Periphery does not count a projected binding as a read.",
+   "usr": "s:14BlueBubblesApp15MCPConnectGuideV18pendingStdioBridge33_625D49D66ADBD8E208CD0A302166FB88LLSbSgvp"
+  }
+ ],
+ "Sources/BlueBubblesApp/Views/NotificationsView.swift": [
+  {
+   "declaration": "var.instance expanded",
+   "reason": "`$expanded` feeds `Binding(contains:in:)` for each alert's `isExpanded`; Periphery does not count a projected binding as a read.",
+   "usr": "s:14BlueBubblesApp17NotificationsViewV8expanded33_DF7DF539246798F38923E0BFE5670421LLShy10Foundation4UUIDVGvp"
+  }
+ ],
+ "Sources/BlueBubblesApp/Views/SecurityAdministration.swift": [
+  {
+   "declaration": "var.instance pendingLocalNetwork",
+   "reason": "`$pendingLocalNetwork` is the `pending:` binding of the optimistic local-network switch; Periphery does not count a projected binding as a read.",
+   "usr": "s:14BlueBubblesApp22SecurityAdministrationV19pendingLocalNetwork33_01CFDB3E03D253F68D03242FB9CFEFC4LLSbSgvp"
+  }
+ ],
+ "Tests/BBInterfacesTests/HandleQueryFilterTests.swift": [
+  {
+   "declaration": "var.instance writer",
+   "reason": "Holds the writable connection that must outlive every read-only open, or SQLite removes the WAL files and the read fails.",
+   "usr": "s:17BBInterfacesTests017HandleQueryFilterB0V7Harness33_E83FC2D5BEF0A77013591586F14B0461LLV6writerypvp"
+  }
+ ],
+ "Tests/BBTestSupport/CommittedChatDB.swift": [
+  {
+   "declaration": "var.parameter isolation",
+   "reason": "The `isolated (any Actor)? = #isolation` parameter is never read by name: it runs the body on the caller's actor, so a body that is not `Sendable` need not cross isolation.",
+   "usr": "param-isolation-withCopies(isolation:_:)-s:13BBTestSupport15CommittedChatDBO10withCopies9isolation_xScA_pSgYi_xyYaKXEtYaKlFZ"
+  }
+ ]
+}

@@ -1,0 +1,46 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/webhook?password=__REDACTED__",
+    "headers": {
+      "host": "127.0.0.1:1241",
+      "user-agent": "curl/8.7.1",
+      "accept": "*/*",
+      "content-type": "application/json"
+    },
+    "body": {
+      "kind": "json",
+      "value": {
+        "url": "https://example.com/v2-fixture",
+        "events": [
+          "new-message"
+        ]
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET,HEAD,PUT,POST,DELETE",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "kind": "json",
+      "value": {
+        "status": 200,
+        "message": "Successfully created webhook!",
+        "data": {
+          "id": 2,
+          "url": "https://example.com/v2-fixture",
+          "events": [
+            "new-message"
+          ],
+          "created": "2026-12-15T13:23:06.000Z"
+        }
+      }
+    }
+  },
+  "recordedAt": "2026-12-15T13:23:06.379Z",
+  "recordedFrom": "node"
+}
