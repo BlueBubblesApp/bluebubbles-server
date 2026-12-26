@@ -736,8 +736,13 @@ class BlueBubblesServer extends EventEmitter {
                     // Restart the FCM service and the proxy services
                     // after reconnection to a network.
                     this.logger.info("Restarting FCM and Proxy Services...");
-                    await this.fcm.start();
-                    this.restartProxyServices();
+                    try {
+                        await this.fcm?.start();
+                    } catch (ex: any) {
+                        this.logger.debug(`Failed to restart FCM after reconnecting: ${ex?.message ?? String(ex)}`);
+                    }
+
+                    await this.restartProxyServices();
                 } else {
                     this.logger.info("Disconnected from network!");
                 }
@@ -752,7 +757,12 @@ class BlueBubblesServer extends EventEmitter {
     async startProxyServices() {
         this.logger.info("Starting Proxy Services...");
         for (const i of this.proxyServices) {
-            await i.start();
+            try {
+                await i.start();
+            } catch {
+                // Already logged by the service
+                i.scheduleRetry();
+            }
         }
     }
 
@@ -766,7 +776,7 @@ class BlueBubblesServer extends EventEmitter {
     async stopProxyServices() {
         this.logger.info("Stopping Proxy Services...");
         for (const i of this.proxyServices) {
-            await i.disconnect();
+            await i.stop();
         }
     }
 
@@ -776,8 +786,10 @@ class BlueBubblesServer extends EventEmitter {
         // Set the dock icon according to the config
         this.setDockIcon();
 
+        // Don't relaunch if the auto start method is set to launch agent. This will cause a loop.
         const noGpu = Server().repo.getConfig("disable_gpu") ?? false;
-        if (noGpu && !this.args["disable-gpu"]) {
+        const isLaunchAgent = Server().repo.getConfig("auto_start_method") === AutoStartMethods.LaunchAgent;
+        if (noGpu && !this.args["disable-gpu"] && !isLaunchAgent) {
             this.relaunch();
         }
 
@@ -1270,7 +1282,8 @@ class BlueBubblesServer extends EventEmitter {
                 this.iMessageRepo.dbPathWal
             ],
             cache,
-            repo: this.iMessageRepo
+            repo: this.iMessageRepo,
+            pollIntervalMs: this.repo.getConfig("db_poll_interval") as number
         });
 
         this.iMessageListener.addPoller(new MessagePoller(this.iMessageRepo, cache));
@@ -1486,8 +1499,9 @@ class BlueBubblesServer extends EventEmitter {
 
         this.iMessageListener.on("error", (error: Error) => this.logger.error(error.message));
 
-        // Start the listeners with a 500ms delay between each to prevent locks.
-        this.iMessageListener.start();
+        this.iMessageListener.start().catch(ex => {
+            this.logger.error(`Failed to start the iMessage listener! ${ex?.message ?? String(ex)}`);
+        });
     }
 
     private async handleNewMessage(item: Message) {
@@ -1586,6 +1600,9 @@ class BlueBubblesServer extends EventEmitter {
     async hotRestart() {
         this.logger.info("Restarting the server...");
 
+        // Stop everything that uses the iMessage DB before closing it
+        await this.stopServices();
+
         // Disconnect & reconnect to the iMessage DB
         if (this.iMessageRepo.db.isInitialized) {
             this.logger.info("Reconnecting to iMessage database...");
@@ -1593,8 +1610,8 @@ class BlueBubblesServer extends EventEmitter {
             await this.iMessageRepo.db.initialize();
         }
 
-        await this.stopServices();
         await this.startServices();
+        this.isStopping = false;
     }
 
     buildRelaunchArgs() {

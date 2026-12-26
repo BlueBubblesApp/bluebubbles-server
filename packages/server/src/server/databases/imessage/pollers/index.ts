@@ -1,9 +1,10 @@
-import { EventCache } from "@server/eventCache";
+import { EventCache, KeyedEventCache } from "@server/eventCache";
 import { MessageRepository } from "..";
 import { Message } from "../entity/Message";
 import { CHAT_READ_STATUS_CHANGED } from "@server/events";
 import { Chat } from "../entity/Chat";
 import { Loggable } from "@server/lib/logging/Loggable";
+import { CHAT_DEDUP_CACHE_RETENTION_MS, MESSAGE_DEDUP_CACHE_RETENTION_MS } from "./constants";
 
 export type IMessagePollResult = {
     eventType: string;
@@ -16,6 +17,7 @@ export enum IMessagePollType {
 }
 
 type MessageState = {
+    cacheTime: number;
     dateCreated: number;
     isDelivered: boolean;
     dateDelivered: number;
@@ -36,27 +38,26 @@ export class IMessageCache {
 
     chatStates: Record<string, ChatState> = {};
 
-    events: EventCache;
+    messageEvents: KeyedEventCache;
+
+    chatEvents: EventCache;
 
     constructor() {
-        this.events = new EventCache();
+        this.messageEvents = new KeyedEventCache();
+        this.chatEvents = new EventCache();
     }
 
     trimCaches() {
         this.trimMessageStates();
         this.trimChatStates();
-        this.trimEventCache();
-    }
-
-    private trimEventCache() {
-        this.events.trim(1000 * 60 * 60);
+        this.messageEvents.trim(MESSAGE_DEDUP_CACHE_RETENTION_MS);
+        this.chatEvents.trim(CHAT_DEDUP_CACHE_RETENTION_MS);
     }
 
     private trimMessageStates() {
         const now = new Date().getTime();
         for (const guid in this.messageStates) {
-            // Clear entries older than 1 hour
-            if (this.messageStates[guid].dateCreated < now - 1000 * 60 * 60) {
+            if (this.messageStates[guid].cacheTime < now - MESSAGE_DEDUP_CACHE_RETENTION_MS) {
                 delete this.messageStates[guid];
             }
         }
@@ -66,11 +67,10 @@ export class IMessageCache {
         const now = new Date().getTime();
         for (const guid in this.chatStates) {
             // Clear entries older than 1 hour
-            if (this.chatStates[guid].cacheTime < now - 1000 * 60 * 60) {
+            if (this.chatStates[guid].cacheTime < now - CHAT_DEDUP_CACHE_RETENTION_MS) {
                 delete this.chatStates[guid];
             }
         }
-    
     }
 }
 
@@ -82,11 +82,6 @@ export abstract class IMessagePoller extends Loggable {
     repo: MessageRepository;
 
     cache: IMessageCache;
-
-    // Cache of the last state of the message that has been seen by a listener
-    messageStates: Record<string, MessageState> = {};
-
-    chatStates: Record<string, ChatState> = {};
 
     constructor(repo: MessageRepository, cache: IMessageCache) {
         super();
@@ -100,11 +95,11 @@ export abstract class IMessagePoller extends Loggable {
     getMessageEvent(message: Message): string | null {
         // If the GUID doesn't exist, it's a new message
         const guid = message.guid;
-        if (!this.cache.events.find(guid)) return "new-entry";
+        if (!this.cache.messageEvents.find(guid)) return "new-entry";
 
         // If the GUID exists, check the date created.
         // If it doesn't exist, a race condition occurred and we should ignore it (return null)
-        const state = this.messageStates[guid];
+        const state = this.cache.messageStates[guid];
         if (!state) return null;
 
         // If any of the dates are newer, it's an update
@@ -139,10 +134,11 @@ export abstract class IMessagePoller extends Loggable {
         if (!event) return null;
 
         if (event === "new-entry") {
-            this.cache.events.add(message.guid);
+            this.cache.messageEvents.add(message.guid);
         }
 
-        this.messageStates[message.guid] = {
+        this.cache.messageStates[message.guid] = {
+            cacheTime: new Date().getTime(),
             dateCreated: message.dateCreated.getTime(),
             isDelivered: message.isDelivered ?? false,
             dateDelivered: message?.dateDelivered ? message.dateDelivered.getTime() : 0,
@@ -160,11 +156,11 @@ export abstract class IMessagePoller extends Loggable {
         // If the GUID doesn't exist, it's a new chat
         const guid = chat.guid;
 
-        if (!this.cache.events.find(guid)) return defaultEvent;
+        if (!this.cache.chatEvents.find(guid)) return defaultEvent;
 
         // If the GUID exists, check the date created.
         // If it doesn't exist, a race condition occurred and we should ignore it (return null)
-        const state = this.chatStates[guid];
+        const state = this.cache.chatStates[guid];
         if (!state) return null;
 
         const lastReadMessageTimestamp = chat.lastReadMessageTimestamp?.getTime() ?? 0;
@@ -180,10 +176,10 @@ export abstract class IMessagePoller extends Loggable {
         if (!event) return null;
 
         if (event === defaultEvent) {
-            this.cache.events.add(chat.guid);
+            this.cache.chatEvents.add(chat.guid);
         }
 
-        this.chatStates[chat.guid] = {
+        this.cache.chatStates[chat.guid] = {
             cacheTime: new Date().getTime(),
             lastReadMessageTimestamp: chat.lastReadMessageTimestamp?.getTime() ?? 0
         };

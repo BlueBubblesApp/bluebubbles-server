@@ -34,12 +34,14 @@ export class ChatInterface {
         // First fetch chats without the last message.
         // This is because fetching the last message will make the participants list 1 for each chat.
         // It will also only return chats that have a last message.
-        const [chats, totalChats] = await Server().iMessageRepo.getChats({
+        // The DB can't sort by last message, so to do that we need every chat, and paginate after sorting.
+        const sortByLastMessage = sort === "lastmessage" && withLastMessage;
+        const [allChats, totalChats] = await Server().iMessageRepo.getChats({
             chatGuid: guid as string,
             withLastMessage: false,
             withArchived,
-            offset,
-            limit
+            offset: sortByLastMessage ? null : offset,
+            limit: sortByLastMessage ? null : limit
         });
 
         const lastMessageCache: { [key: string]: Message | null } = {};
@@ -58,8 +60,21 @@ export class ChatInterface {
             }
         }
 
+        let chats = allChats ?? [];
+        if (sortByLastMessage) {
+            const lastMessageTime = (chat: Chat) => {
+                const message = lastMessageCache[chat.guid];
+                return (message?.dateCreated ?? message?.dateDelivered)?.getTime() ?? 0;
+            };
+
+            const start = offset ?? 0;
+            chats = [...chats]
+                .sort((a, b) => lastMessageTime(b) - lastMessageTime(a))
+                .slice(start, limit != null ? start + limit : undefined);
+        }
+
         const results = [];
-        for (const chat of chats ?? []) {
+        for (const chat of chats) {
             const chatRes = await ChatSerializer.serialize({
                 chat,
                 config: { includeMessages: withLastMessage },
@@ -82,17 +97,6 @@ export class ChatInterface {
             }
 
             results.push(chatRes);
-        }
-
-        // If we have a sort parameter, handle the cases
-        if (sort && sort === "lastmessage" && withLastMessage) {
-            results.sort((a: ChatResponse, b: ChatResponse) => {
-                const d1 = a.lastMessage?.dateCreated ?? a.lastMessage?.dateDelivered ?? 0;
-                const d2 = b.lastMessage?.dateCreated ?? b.lastMessage?.dateDelivered ?? 0;
-                if (d1 > d2) return -1;
-                if (d1 < d2) return 1;
-                return 0;
-            });
         }
 
         return [results, totalChats];
@@ -454,10 +458,7 @@ export class ChatInterface {
 
     static async markRead(chatGuid: string): Promise<void> {
         await Server().privateApi.chat.markRead(chatGuid);
-        await Server().emitMessage(CHAT_READ_STATUS_CHANGED, {
-            chatGuid,
-            read: true
-        });
+        this.notifyReadStatus(chatGuid, true);
     }
 
     static async markUnread(chatGuid: string): Promise<void> {
@@ -465,9 +466,14 @@ export class ChatInterface {
             await Server().privateApi.chat.markUnread(chatGuid);
         }
 
-        await Server().emitMessage(CHAT_READ_STATUS_CHANGED, {
-            chatGuid,
-            read: false
+        this.notifyReadStatus(chatGuid, false);
+    }
+
+    private static notifyReadStatus(chatGuid: string, read: boolean): void {
+        const server = Server();
+        // Push delivery can outlive the request once Messages has accepted the change.
+        server.emitMessage(CHAT_READ_STATUS_CHANGED, { chatGuid, read }).catch(() => {
+            server.log("Failed to notify clients about a chat read status change", "debug");
         });
     }
 

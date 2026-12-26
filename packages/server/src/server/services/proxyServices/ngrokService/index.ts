@@ -55,12 +55,11 @@ export class NgrokService extends Proxy {
                 "Failed to use custom Ngrok subdomain. " +
                 "You must reserve a subdomain on the Ngrok website! " +
                 "Removing custom subdomain...");
-        } else if (log.includes("socket hang up") || log.includes("[object Object]")) {
-            this.log.info(
-                `Failed to restart ${this.opts.name}! Socket hang up detected. Performing full server restart...`);
-            Server().relaunch();
         } else if (err?.body?.details?.err) {
             this.log.error(`Failed to restart ${this.opts.name}! Error: ${err?.body?.details?.err}`);
+        } else if (log.includes("socket hang up") || log.includes("[object Object]")) {
+            // The next attempt kills the ngrok process first, so there's no need to restart the whole app
+            this.log.info(`Failed to restart ${this.opts.name}! Socket hang up detected.`);
         } else {
             handled = false;
         }

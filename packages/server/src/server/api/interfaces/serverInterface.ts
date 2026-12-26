@@ -1,6 +1,25 @@
 import { safeTrim } from "@server/helpers/utils";
 import { Server } from "@server";
-import { createTextChangeRange } from "typescript";
+
+// Counting is synchronous, so on a big chat.db it freezes the whole server
+// for as long as it takes. Clients re-request these often, so reuse the results.
+const TOTALS_CACHE_MS = 1000 * 60;
+const totalsCache = new Map<string, { expiresAt: number; count: number }>();
+
+const cachedCount = async (key: string, getCount: () => Promise<number>): Promise<number> => {
+    const cached = totalsCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.count;
+
+    const count = await getCount();
+    totalsCache.set(key, { expiresAt: Date.now() + TOTALS_CACHE_MS, count });
+    return count;
+};
+
+const cachedMediaCount = (mediaType: "image" | "video" | "location") =>
+    cachedCount(
+        mediaType,
+        async () => (await Server().iMessageRepo.getMediaCounts({ mediaType }))[0].media_count
+    );
 
 export class ServerInterface {
     static async getDatabaseTotals({ only = ["handle", "message", "chat", "attachment"] }: { only?: string[] } = {}) {
@@ -14,16 +33,16 @@ export class ServerInterface {
 
         const results: any = {};
         if (items.includes("handle")) {
-            results.handles = await Server().iMessageRepo.getHandleCount();
+            results.handles = await cachedCount("handle", () => Server().iMessageRepo.getHandleCount());
         }
         if (items.includes("message")) {
-            results.messages = await Server().iMessageRepo.getMessageCount();
+            results.messages = await cachedCount("message", () => Server().iMessageRepo.getMessageCount());
         }
         if (items.includes("chat")) {
-            results.chats = await Server().iMessageRepo.getChatCount();
+            results.chats = await cachedCount("chat", () => Server().iMessageRepo.getChatCount());
         }
         if (items.includes("attachment")) {
-            results.attachments = await Server().iMessageRepo.getAttachmentCount();
+            results.attachments = await cachedCount("attachment", () => Server().iMessageRepo.getAttachmentCount());
         }
 
         return results;
@@ -40,13 +59,13 @@ export class ServerInterface {
 
         const results: any = {};
         if (items.includes("image")) {
-            results.images = (await Server().iMessageRepo.getMediaCounts({ mediaType: "image" }))[0].media_count;
+            results.images = await cachedMediaCount("image");
         }
         if (items.includes("video")) {
-            results.videos = (await Server().iMessageRepo.getMediaCounts({ mediaType: "video" }))[0].media_count;
+            results.videos = await cachedMediaCount("video");
         }
         if (items.includes("location")) {
-            results.locations = (await Server().iMessageRepo.getMediaCounts({ mediaType: "location" }))[0].media_count;
+            results.locations = await cachedMediaCount("location");
         }
 
         return results;

@@ -24,6 +24,10 @@ export type ProcessSpawnerError = {
     wasForceQuit: boolean;
 };
 
+// A process that keeps failing gets restarted slower and slower, up to once a minute.
+const MIN_RESTART_DELAY_MS = 1000;
+const MAX_RESTART_DELAY_MS = 60 * 1000;
+
 type ProcessSpawnerOutput = {
     type: "stdout" | "stderr";
     data: string;
@@ -58,6 +62,14 @@ export class ProcessSpawner extends Loggable {
     onExit: ((code: number) => void) | null;
 
     private _output: ProcessSpawnerOutput[] = [];
+
+    private wasKilled = false;
+
+    private restartDelayMs = MIN_RESTART_DELAY_MS;
+
+    private restartTimer: NodeJS.Timeout = null;
+
+    private startedAt = 0;
 
     get output() {
         // Consecutive log outputs of the same type should be appended to the same line.
@@ -126,6 +138,8 @@ export class ProcessSpawner extends Loggable {
     async execute(): Promise<ProcessSpawner> {
         return new Promise((resolve: (spawner: ProcessSpawner) => void, reject: (err: ProcessSpawnerError) => void) => {
             try {
+                this.startedAt = Date.now();
+
                 // Never run through a shell: arguments are passed to the program verbatim,
                 // so nothing in them (config values, tokens, paths) can be interpreted as a command
                 this.process = spawn(this.command, this.args, { ...this.options, shell: false });
@@ -218,14 +232,22 @@ export class ProcessSpawner extends Loggable {
             this.onExit(code);
         }
 
-        if (code !== 0 && this.restartOnNonZeroExit) {
-            if (!this.restartOnNonZeroExitCondition || this.restartOnNonZeroExitCondition(code)) {
-                this.execute();
-            }
-        }
+        // A killed process exits with a null code, which isn't a failure
+        if (code === 0 || this.wasKilled || !this.restartOnNonZeroExit) return;
+
+        // If it ran for a while, this is a new problem rather than the same one repeating
+        if (Date.now() - this.startedAt > MAX_RESTART_DELAY_MS) this.restartDelayMs = MIN_RESTART_DELAY_MS;
+
+        this.restartTimer = setTimeout(() => {
+            if (this.restartOnNonZeroExitCondition && !this.restartOnNonZeroExitCondition(code)) return;
+            this.execute().catch(ex => this.handleLog(`Failed to restart process: ${ex?.message ?? String(ex)}`));
+        }, this.restartDelayMs);
+        this.restartDelayMs = Math.min(this.restartDelayMs * 2, MAX_RESTART_DELAY_MS);
     }
 
     async kill() {
+        this.wasKilled = true;
+        clearTimeout(this.restartTimer);
         if (this.process) {
             this.process.kill();
         }

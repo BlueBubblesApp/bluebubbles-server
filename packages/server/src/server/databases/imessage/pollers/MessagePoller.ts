@@ -2,7 +2,12 @@ import { IMessagePollResult, IMessagePollType, IMessagePoller } from ".";
 import { Message } from "../entity/Message";
 import { isEmpty } from "@server/helpers/utils";
 import { Server } from "@server";
-
+import {
+    MESSAGE_FAST_LOOKBACK_MS,
+    MESSAGE_LATE_DELIVERY_MAX_AGE_MS,
+    MESSAGE_RECONCILE_INTERVAL_MS,
+    MESSAGE_RECONCILE_LOOKBACK_MS
+} from "./constants";
 
 export class MessagePoller extends IMessagePoller {
     tag = "MessagePoller";
@@ -11,28 +16,49 @@ export class MessagePoller extends IMessagePoller {
 
     unsentIds: number[] = [];
 
+    // Apple only allows edits within ~15 minutes and unsends within ~2 minutes of sending,
+    // so a much smaller lookback than a full week is enough to catch those on every tick.
+    static readonly FAST_LOOKBACK_MS = MESSAGE_FAST_LOOKBACK_MS;
+
+    // Periodically we still widen the lookback to a full week so we don't permanently miss
+    // things that can legitimately change well outside the fast window (e.g. a read receipt
+    // or notification flag on an older message).
+    static readonly RECONCILE_LOOKBACK_MS = MESSAGE_RECONCILE_LOOKBACK_MS;
+
+    static readonly RECONCILE_INTERVAL_MS = MESSAGE_RECONCILE_INTERVAL_MS;
+
+    lastReconcileAt = 0;
+
+    // Highest message ROWID we've handled, or null before the first poll
+    lastRowId: number | null = null;
+
     async poll(after: Date): Promise<IMessagePollResult[]> {
         let results: IMessagePollResult[] = [];
 
-        // Lookback 1 week only using date created because date created
-        // has a SQLite index on it, while the other dates don't.
-        // Because of this, searching is much faster. We can do the filtering
-        // after the query.
-        // The incremental sync should pick up on anything changed outside of this range.
-        const oneWeekMs = 1000 * 60 * 60 * 24 * 7;
-        const afterLookback = new Date(after.getTime() - oneWeekMs);
+        // Lookback using date created because date created has a SQLite index on it, while
+        // the other dates don't. Because of this, searching is much faster. We can do the
+        // filtering after the query.
+        const now = Date.now();
+        const dueForReconcile = now - this.lastReconcileAt >= MessagePoller.RECONCILE_INTERVAL_MS;
+        const lookbackMs = dueForReconcile ? MessagePoller.RECONCILE_LOOKBACK_MS : MessagePoller.FAST_LOOKBACK_MS;
+        if (dueForReconcile) this.lastReconcileAt = now;
 
-        // let start = new Date();
+        const afterLookback = new Date(after.getTime() - lookbackMs);
+
+        // Skip the attachment join here -- the filtering below never looks at attachments,
+        // and joining them over this lookback window is the most expensive part of this
+        // query. We only fetch attachments for the small set of rows that actually changed.
         const [search, __] = await this.repo.getMessages({
             after: afterLookback,
             withChats: true,
+            withAttachments: false,
             orderBy: "message.dateCreated"
         });
 
         // Filter out messages that aren't within our actual range.
         // Do this here instead of in SQLite to save on performance
         const afterTime = after.getTime();
-        const entries = search.filter(e => (
+        let entries = search.filter(e => (
             (e.dateCreated?.getTime() ?? 0) >= afterTime ||
             // Date delivered only matters if it's from you
             (e.isFromMe && (e.dateDelivered?.getTime() ?? 0)) >= afterTime ||
@@ -40,7 +66,7 @@ export class MessagePoller extends IMessagePoller {
             // Date read only matters if it's from you and it's not a group chat
             (e.isFromMe && !e.chats[0].isGroup && (e.dateRead?.getTime() ?? 0)) >= afterTime ||
             // Date edited can be from anyone (should include edits & unsends)
-            (e.dateEdited?.getTime() ?? 0) >= afterTime || 
+            (e.dateEdited?.getTime() ?? 0) >= afterTime ||
             // Date retracted can be from anyone, but Apple doesn't even use this field.
             // We still want to be thorough and check it.
             // isEmpty is what's actually used by Apple to determine if it's retracted.
@@ -51,6 +77,36 @@ export class MessagePoller extends IMessagePoller {
             // If didNotifyRecipient changed (from false to true)
             (e.didNotifyRecipient ?? false)
         ));
+
+        if (this.lastRowId === null) {
+            // First poll: everything already in the DB is old news. Remember all of it, so that a read
+            // receipt on an older message isn't mistaken for a new message after a restart.
+            this.lastRowId = await this.repo.getLastMessageRowId();
+            for (const entry of search) this.processMessageEvent(entry);
+        } else {
+            const known = new Set(entries.map(e => e.ROWID));
+            const inserted = await this.getInsertedMessages(now);
+            entries = entries.concat(inserted.filter(e => !known.has(e.ROWID)));
+        }
+
+        // Hydrate the (small) set of changed entries with their attachments, since downstream
+        // consumers (sockets, webhooks) need the full message payload.
+        if (entries.length > 0) {
+            const [hydrated] = await this.repo.getMessages({
+                withChats: true,
+                withAttachments: true,
+                limit: entries.length,
+                where: [
+                    {
+                        statement: `message.ROWID in (${entries.map(e => e.ROWID).join(", ")})`,
+                        args: null
+                    }
+                ]
+            });
+
+            const hydratedByRowId = new Map(hydrated.map(e => [e.ROWID, e]));
+            entries = entries.map(e => hydratedByRowId.get(e.ROWID) ?? e);
+        }
 
         // Handle group changes
         const groupChangeEntries = entries.filter(e => isEmpty(e.text) && [1, 2, 3].includes(e.itemType));
@@ -98,6 +154,27 @@ export class MessagePoller extends IMessagePoller {
         return results;
     }
 
+    /**
+     * Gets the messages inserted since the last poll, whatever date they were sent.
+     *
+     * An incoming message's date is when it was sent, not when it reached this Mac. If the Mac's push
+     * connection drops, a backlog lands minutes later with dates that the lookback has already moved past.
+     */
+    private async getInsertedMessages(now: number): Promise<Message[]> {
+        const [inserted] = await this.repo.getMessages({
+            after: new Date(now - MESSAGE_LATE_DELIVERY_MAX_AGE_MS),
+            withChats: true,
+            withAttachments: false,
+            orderBy: "message.ROWID",
+            sort: "ASC",
+            where: [{ statement: "message.ROWID > :lastRowId", args: { lastRowId: this.lastRowId } }]
+        });
+
+        // Oldest first, so if there's more than one page, the next poll picks up where this one stopped
+        if (inserted.length > 0) this.lastRowId = inserted[inserted.length - 1].ROWID;
+        return inserted;
+    }
+
     handleGroupChanges(entries: Message[]): IMessagePollResult[] {
         const results: IMessagePollResult[] = [];
 
@@ -105,10 +182,10 @@ export class MessagePoller extends IMessagePoller {
             const identifier = `group-change-${entry.ROWID}`;
 
             // Skip over any that we've finished
-            if (this.cache.events.find(identifier)) continue;
+            if (this.cache.messageEvents.find(identifier)) continue;
 
             // Add to cache
-            this.cache.events.add(identifier);
+            this.cache.messageEvents.add(identifier);
 
             // Send the built message object
             if (entry.itemType === 1 && entry.groupActionType === 0) {

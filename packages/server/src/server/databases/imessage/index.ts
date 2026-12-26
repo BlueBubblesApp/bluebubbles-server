@@ -824,6 +824,14 @@ export class MessageRepository extends Loggable {
         return count;
     }
 
+    /**
+     * Gets the ROWID of the most recently inserted message (0 if there are none)
+     */
+    async getLastMessageRowId(): Promise<number> {
+        const [row] = await this.db.query("SELECT MAX(ROWID) AS lastRowId FROM message");
+        return row?.lastRowId ?? 0;
+    }
+
     async getChatCount() {
         // Get messages with sender and the chat it's from
         const query = this.db.getRepository(Chat).createQueryBuilder("chat");

@@ -64,8 +64,11 @@ export class AppWindow extends Window {
     }
 
     registerEventHandlers() {
-        this.instance.on("closed", () => {
-            this.instance = null;
+        const win = this.instance;
+        win.on("closed", () => {
+            // Don't leave the server holding (and sending events to) a destroyed window
+            if (Server().window === win) Server().window = null;
+            if (this.instance === win) this.instance = null;
         });
 
         // Prevent the title from being changed from BlueBubbles
