@@ -4,15 +4,25 @@ import { Server } from "@server";
 // Counting is synchronous, so on a big chat.db it freezes the whole server
 // for as long as it takes. Clients re-request these often, so reuse the results.
 const TOTALS_CACHE_MS = 1000 * 60;
-const totalsCache = new Map<string, { expiresAt: number; count: number }>();
+type TotalsCacheEntry = { expiresAt?: number; count?: number; pending?: Promise<number> };
+const totalsCache = new Map<string, TotalsCacheEntry>();
 
 const cachedCount = async (key: string, getCount: () => Promise<number>): Promise<number> => {
     const cached = totalsCache.get(key);
+    if (cached?.pending) return cached.pending;
     if (cached && cached.expiresAt > Date.now()) return cached.count;
 
-    const count = await getCount();
-    totalsCache.set(key, { expiresAt: Date.now() + TOTALS_CACHE_MS, count });
-    return count;
+    const pending = (async () => getCount())();
+    totalsCache.set(key, { pending });
+
+    try {
+        const count = await pending;
+        totalsCache.set(key, { expiresAt: Date.now() + TOTALS_CACHE_MS, count });
+        return count;
+    } catch (ex) {
+        if (totalsCache.get(key)?.pending === pending) totalsCache.delete(key);
+        throw ex;
+    }
 };
 
 const cachedMediaCount = (mediaType: "image" | "video" | "location") =>

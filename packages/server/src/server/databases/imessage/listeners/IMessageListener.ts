@@ -75,7 +75,15 @@ export class IMessageListener extends Loggable {
 
     // The WAL doesn't always exist (SQLite deletes it when the last connection closes)
     private getStats(): fs.Stats[] {
-        return this.filePaths.filter(i => fs.existsSync(i)).map(i => fs.statSync(i));
+        const stats: fs.Stats[] = [];
+        for (const filePath of this.filePaths) {
+            try {
+                stats.push(fs.statSync(filePath));
+            } catch {
+                // The file can disappear between polls, e.g. a checkpoint deleting the WAL
+            }
+        }
+        return stats;
     }
 
     // Changes whenever something is written to the DB

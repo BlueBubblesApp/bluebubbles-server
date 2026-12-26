@@ -72,6 +72,32 @@ test("starts without a WAL, and notices when it's created, deleted & recreated",
     }
 });
 
+test("starts when a database file disappears during the initial stat check", async t => {
+    const { listener, polls, wal, cleanup } = fixture();
+    t.after(cleanup);
+    fs.writeFileSync(wal, "wal");
+
+    const statSync = fs.statSync;
+    let failed = false;
+    fs.statSync = filePath => {
+        if (filePath === wal && !failed) {
+            failed = true;
+            const error = new Error("ENOENT");
+            error.code = "ENOENT";
+            throw error;
+        }
+        return statSync.call(fs, filePath);
+    };
+
+    try {
+        await listener.start();
+        assert.equal(failed, true);
+        assert.equal(polls.length, 1);
+    } finally {
+        fs.statSync = statSync;
+    }
+});
+
 test("doesn't query the DB while nothing changes", async t => {
     const { listener, polls, cleanup } = fixture();
     t.after(cleanup);

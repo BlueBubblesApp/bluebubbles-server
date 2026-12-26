@@ -1600,18 +1600,21 @@ class BlueBubblesServer extends EventEmitter {
     async hotRestart() {
         this.logger.info("Restarting the server...");
 
-        // Stop everything that uses the iMessage DB before closing it
-        await this.stopServices();
+        try {
+            // Stop everything that uses the iMessage DB before closing it
+            await this.stopServices();
 
-        // Disconnect & reconnect to the iMessage DB
-        if (this.iMessageRepo.db.isInitialized) {
-            this.logger.info("Reconnecting to iMessage database...");
-            await this.iMessageRepo.db.destroy();
-            await this.iMessageRepo.db.initialize();
+            // Disconnect & reconnect to the iMessage DB
+            if (this.iMessageRepo.db.isInitialized) {
+                this.logger.info("Reconnecting to iMessage database...");
+                await this.iMessageRepo.db.destroy();
+                await this.iMessageRepo.db.initialize();
+            }
+
+            await this.startServices();
+        } finally {
+            this.isStopping = false;
         }
-
-        await this.startServices();
-        this.isStopping = false;
     }
 
     buildRelaunchArgs() {

@@ -4,7 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const ts = require("typescript");
 
-function fixture(rows) {
+function fixture(rows, onEmitMatch = null) {
     const reads = [];
     const delays = [];
     const events = [];
@@ -20,7 +20,8 @@ function fixture(rows) {
                 return row;
             }
         },
-        emitMessageMatch: (message, tempGuid) => events.push({ message, tempGuid })
+        emitMessageMatch: (message, tempGuid) =>
+            onEmitMatch ? onEmitMatch(message, tempGuid) : events.push({ message, tempGuid })
     };
     const utils = {
         isEmpty: value => !value,
@@ -41,13 +42,17 @@ function fixture(rows) {
         name => (name === "@server" ? { Server: () => server } : utils),
         () => {}
     );
-    const send = async (message, tempGuid = "temp") => {
+    const create = (message, tempGuid = "temp") => {
         const pending = new exports.MessagePromise({ chatGuid: "iMessage;-;example", sentAt: 0, tempGuid });
-        await pending.resolve(message);
+        return { pending, resolving: pending.resolve(message) };
+    };
+    const send = async (message, tempGuid = "temp") => {
+        const { pending, resolving } = create(message, tempGuid);
+        await resolving;
         assert.equal(await pending.promise, message);
         assert.equal(pending.isResolved, true);
     };
-    return { send, reads, delays, events, removed };
+    return { create, send, reads, delays, events, removed };
 }
 
 const linked = () => ({ guid: "saved", chats: [{ guid: "iMessage;-;example" }] });
@@ -70,6 +75,31 @@ test("a late chat join preserves the original acknowledgement and emits exactly 
     assert.deepEqual(f.delays, [100, 250]);
     assert.deepEqual(f.events, [{ message: saved, tempGuid: "temp" }]);
     assert.deepEqual(message.chats, saved.chats);
+});
+
+test("the send response waits for a late chat join before resolving", async () => {
+    const saved = linked();
+    let release;
+    const gate = new Promise(resolve => (release = resolve));
+    const emitted = [];
+    const f = fixture([saved], async (message, tempGuid) => {
+        await gate;
+        emitted.push({ message, tempGuid });
+    });
+    const message = { guid: "saved", chats: [] };
+    const { pending, resolving } = f.create(message);
+    let response = null;
+    pending.promise.then(value => (response = value));
+
+    await Promise.resolve();
+    assert.equal(response, null);
+
+    release();
+    await resolving;
+    assert.deepEqual(message.chats, saved.chats);
+    assert.equal(await pending.promise, message);
+    assert.equal(response, message);
+    assert.deepEqual(emitted, [{ message: saved, tempGuid: "temp" }]);
 });
 
 test("missing or invalid chat data never turns a completed send into a failed send", async () => {

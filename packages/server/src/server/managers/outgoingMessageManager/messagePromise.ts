@@ -86,8 +86,11 @@ export class MessagePromise {
 
     async resolve(value: Message) {
         this.isResolved = true;
-        this.resolvePromise(value);
-        await this.emitMessageMatch(value);
+        try {
+            await this.emitMessageMatch(value);
+        } finally {
+            this.resolvePromise(value);
+        }
     }
 
     async reject(reason?: string, message: Message = null) {

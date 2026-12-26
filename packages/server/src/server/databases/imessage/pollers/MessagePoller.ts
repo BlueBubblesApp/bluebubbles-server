@@ -9,6 +9,8 @@ import {
     MESSAGE_RECONCILE_LOOKBACK_MS
 } from "./constants";
 
+const INSERTED_MESSAGE_PAGE_SIZE = 100;
+
 export class MessagePoller extends IMessagePoller {
     tag = "MessagePoller";
 
@@ -64,7 +66,7 @@ export class MessagePoller extends IMessagePoller {
             (e.isFromMe && (e.dateDelivered?.getTime() ?? 0)) >= afterTime ||
             (e.isFromMe && !e.dateDelivered && e.isDelivered) ||
             // Date read only matters if it's from you and it's not a group chat
-            (e.isFromMe && !e.chats[0].isGroup && (e.dateRead?.getTime() ?? 0)) >= afterTime ||
+            (e.isFromMe && !e.chats?.[0]?.isGroup && (e.dateRead?.getTime() ?? 0)) >= afterTime ||
             // Date edited can be from anyone (should include edits & unsends)
             (e.dateEdited?.getTime() ?? 0) >= afterTime ||
             // Date retracted can be from anyone, but Apple doesn't even use this field.
@@ -78,7 +80,8 @@ export class MessagePoller extends IMessagePoller {
             (e.didNotifyRecipient ?? false)
         ));
 
-        if (this.lastRowId === null) {
+        const isSeedPoll = this.lastRowId === null;
+        if (isSeedPoll) {
             // First poll: everything already in the DB is old news. Remember all of it, so that a read
             // receipt on an older message isn't mistaken for a new message after a restart.
             this.lastRowId = await this.repo.getLastMessageRowId();
@@ -89,9 +92,10 @@ export class MessagePoller extends IMessagePoller {
             entries = entries.concat(inserted.filter(e => !known.has(e.ROWID)));
         }
 
-        // Hydrate the (small) set of changed entries with their attachments, since downstream
-        // consumers (sockets, webhooks) need the full message payload.
-        if (entries.length > 0) {
+        // Hydrate the changed entries with their attachments, since downstream consumers
+        // (sockets, webhooks) need the full message payload. The seed poll only primes the
+        // caches, so its discarded results don't need the attachment join.
+        if (entries.length > 0 && !isSeedPoll) {
             const [hydrated] = await this.repo.getMessages({
                 withChats: true,
                 withAttachments: true,
@@ -161,16 +165,28 @@ export class MessagePoller extends IMessagePoller {
      * connection drops, a backlog lands minutes later with dates that the lookback has already moved past.
      */
     private async getInsertedMessages(now: number): Promise<Message[]> {
-        const [inserted] = await this.repo.getMessages({
-            after: new Date(now - MESSAGE_LATE_DELIVERY_MAX_AGE_MS),
-            withChats: true,
-            withAttachments: false,
-            orderBy: "message.ROWID",
-            sort: "ASC",
-            where: [{ statement: "message.ROWID > :lastRowId", args: { lastRowId: this.lastRowId } }]
-        });
+        if (this.lastRowId === null) return [];
 
-        // Oldest first, so if there's more than one page, the next poll picks up where this one stopped
+        const inserted: Message[] = [];
+        let cursor = this.lastRowId;
+        let page: Message[] = [];
+
+        do {
+            [page] = await this.repo.getMessages({
+                after: new Date(now - MESSAGE_LATE_DELIVERY_MAX_AGE_MS),
+                withChats: true,
+                withAttachments: false,
+                orderBy: "message.ROWID",
+                sort: "ASC",
+                limit: INSERTED_MESSAGE_PAGE_SIZE,
+                where: [{ statement: "message.ROWID > :lastRowId", args: { lastRowId: cursor } }]
+            });
+
+            inserted.push(...page);
+            if (page.length === INSERTED_MESSAGE_PAGE_SIZE) cursor = page[page.length - 1].ROWID;
+        } while (page.length === INSERTED_MESSAGE_PAGE_SIZE);
+
+        // Oldest first, and only advance once every page has been fetched
         if (inserted.length > 0) this.lastRowId = inserted[inserted.length - 1].ROWID;
         return inserted;
     }
