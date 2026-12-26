@@ -1,15 +1,23 @@
 import * as path from "path";
 import { FileSystem } from "@server/fileSystem";
 import { Server } from "@server";
+import { isMinMonterey } from "@server/env";
 import { isEmpty, isNotEmpty, waitMs } from "@server/helpers/utils";
 import { Loggable } from "@server/lib/logging/Loggable";
 import { ProcessSpawner } from "@server/lib/ProcessSpawner";
+
+// Current cloudflared releases need a function added in macOS 12, so they can't launch on anything older.
+// Older Intel Macs get a release that still targets macOS 10.13.
+const getDaemonFolder = () => {
+    if (process.arch === "arm64") return "arm64";
+    return isMinMonterey ? "x86" : "x86-legacy";
+};
 
 export class CloudflareManager extends Loggable {
     tag = "CloudflareManager";
 
     daemonPath = path.join(
-        FileSystem.resources, "macos", "daemons", "cloudflare", (process.arch === "arm64") ? "arm64" : "x86", "cloudflared");
+        FileSystem.resources, "macos", "daemons", "cloudflare", getDaemonFolder(), "cloudflared");
 
     // Use a default (empty) config file so we don't interfere with the default CF install (if any)
     cfgPath = path.join(FileSystem.resources, "macos", "daemons", "cloudflare", "cloudflared-config.yml");
@@ -131,7 +139,11 @@ export class CloudflareManager extends Loggable {
     }
 
     private detectError(data: string): string | null {
-        if (data.includes('no such host')) {
+        if (data.includes('Symbol not found')) {
+            // macOS refused to launch the daemon, so it'll never get as far as printing a URL
+            return 'The bundled Cloudflare daemon does not support this version of macOS! ' +
+                'Please update macOS or select a different proxy service.';
+        } else if (data.includes('no such host')) {
             return 'Unable to resolve api.trycloudflare.com! Ensure that your Mac has internet access and that any networking tools you use are not blocking the hostname.';
         } else if (data.includes("context deadline exceeded")) {
             return "Failed to connect to Cloudflare's servers! Connection timed out. Please check your internet connection and try again.";

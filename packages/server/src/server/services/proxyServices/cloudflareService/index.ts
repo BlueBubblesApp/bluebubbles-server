@@ -146,9 +146,9 @@ export class CloudflareService extends Proxy {
             const isBusy = this.connectPromise || this.manager.isRateLimited || this.manager.isRestarting;
             if (!isCurrent() || isBusy) return;
 
-            this.nextRenewal = Date.now() + MIN_RENEWAL_INTERVAL_MS;
             this.log.info("The Cloudflare tunnel is no longer reachable. Creating a new one...");
             await this.start();
+            this.nextRenewal = Date.now() + MIN_RENEWAL_INTERVAL_MS;
         } catch (ex: any) {
             this.log.debug(`Failed to renew the Cloudflare tunnel: ${ex?.message ?? String(ex)}`);
         }

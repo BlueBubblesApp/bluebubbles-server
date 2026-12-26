@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { readFileSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const test = require("node:test");
 const ts = require("typescript");
@@ -9,15 +9,16 @@ const first = "https://first.trycloudflare.com";
 const second = "https://second.trycloudflare.com";
 
 // Exercise the real spawner, manager and service without starting a daemon or making network requests.
-function fixture() {
+function fixture({ isMinMonterey = true, arch = "x64" } = {}) {
     const children = [];
     const timers = new Map();
     const config = { proxy_service: "Cloudflare", socket_port: 1234 };
     const repo = { getConfig: key => config[key], setConfig: (key, value) => (config[key] = value) };
     const server = { repo, relaunches: 0, relaunch: () => (server.relaunches += 1) };
     const axios = { head: async () => ({ status: 200 }) };
-    const spawn = () => {
+    const spawn = command => {
         const child = Object.assign(new EventEmitter(), {
+            command,
             stdout: new EventEmitter(), stderr: new EventEmitter(),
             kill: () => child.emit("exit", null, "SIGTERM"),
             announce: url => child.stderr.emit("data", `INF | ${url} |`)
@@ -31,6 +32,7 @@ function fixture() {
     const imports = {
         path: require("node:path"), axios, child_process: { spawn },
         "@server": { Server: () => server },
+        "@server/env": { isMinMonterey },
         "@server/fileSystem": { FileSystem: { resources: "/unused" } },
         "@server/helpers/utils": {
             isEmpty: x => !x, isNotEmpty: Boolean, onlyAlphaNumeric: x => x, waitMs: async () => {}
@@ -43,8 +45,8 @@ function fixture() {
             compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true }
         });
         const exports = {};
-        new Function("exports", "require", "setTimeout", "clearTimeout", outputText)(
-            exports, name => imports[name], (fn, ms) => timers.set(fn, ms) && fn, fn => timers.delete(fn)
+        new Function("exports", "require", "setTimeout", "clearTimeout", "process", outputText)(
+            exports, name => imports[name], (fn, ms) => timers.set(fn, ms) && fn, fn => timers.delete(fn), { arch }
         );
         return exports;
     }
@@ -127,6 +129,30 @@ test("persistent missing DNS renews once and publishes the replacement", async (
     await tick();
     await tick();
     assert.equal(children.length, 2);
+});
+
+test("a failed renewal does not set the cooldown and retries on the next health check", async () => {
+    const { service, children, config, axios, tick, start } = fixture();
+    await start();
+    axios.head = async url => {
+        if (url !== "https://api.trycloudflare.com") throw { code: "ENOTFOUND" };
+    };
+
+    await tick();
+    const renewal = tick();
+    await new Promise(setImmediate);
+    assert.equal(children.length, 2);
+    children[1].stderr.emit("data", "failed to request quick Tunnel: temporary failure");
+    await renewal;
+    assert.equal(service.url, first);
+    assert.equal(config.server_address, first);
+
+    const retry = tick();
+    await new Promise(setImmediate);
+    assert.equal(children.length, 3);
+    children[2].announce(second);
+    await retry;
+    assert.equal(config.server_address, second);
 });
 
 test("transient failure, origin errors and offline control do not renew", async () => {
@@ -219,4 +245,28 @@ test("running out of restart attempts retries later instead of relaunching the a
     children.at(-1).announce(first);
     await retrying;
     assert.equal(config.server_address, first);
+});
+
+test("only Intel Macs older than macOS 12 use the legacy daemon", async () => {
+    for (const [options, folder] of [
+        [{ isMinMonterey: false }, "x86-legacy"],
+        [{ isMinMonterey: true }, "x86"],
+        [{ isMinMonterey: false, arch: "arm64" }, "arm64"],
+        [{ isMinMonterey: true, arch: "arm64" }, "arm64"]
+    ]) {
+        const { children, start } = fixture(options);
+        await start();
+        assert.equal(children[0].command.split(/[\\/]/).at(-2), folder);
+    }
+    for (const folder of ["x86-legacy", "x86", "arm64"]) {
+        const daemon = join(__dirname, "../appResources/macos/daemons/cloudflare", folder, "cloudflared");
+        assert.ok(existsSync(daemon), `${folder} daemon is bundled`);
+    }
+});
+
+test("a daemon that macOS can't launch fails right away instead of timing out", async () => {
+    const { service, children } = fixture();
+    const pending = service.start();
+    children[0].stderr.emit("data", "dyld: Symbol not found: _SecTrustCopyCertificateChain");
+    await assert.rejects(pending, err => /does not support this version of macOS/.test(String(err)));
 });
