@@ -1,0 +1,60 @@
+name: CLA
+
+# Gates pull requests that touch the Swift server on a signed Contributor License
+# Agreement. See CLA.md for the agreement itself and why it exists: the Swift
+# server is dual-licensed (PolyForm Noncommercial 1.0.0 for non-commercial use,
+# negotiated commercial terms for business use), and we cannot lawfully include a
+# contributor's code in a commercial license unless they granted us the right to
+# sublicense it. A DCO would not be enough: it certifies provenance, not
+# relicensing rights.
+#
+# Contributors sign once, by comment, and are never asked again. Signatures are
+# recorded on the orphan `cla-signatures` branch via `Tools/ci/cla.py`.
+#
+# `Tools/ci/cla.py` is checked out from the base/default branch (no `ref:`) and reports
+# status via the `CLA` commit status rather than re-running workflows.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [master, development]
+
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  # Serializes writes to the `cla-signatures` branch across concurrent PRs.
+  group: cla-signatures
+  cancel-in-progress: false
+
+jobs:
+  cla:
+    name: Check CLA signature
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Skip irrelevant comments before booting steps.
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request != null &&
+       github.event.issue.state == 'open' &&
+       contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA'))
+
+    permissions:
+      contents: write # writes signatures/v1/cla.json on the cla-signatures branch
+      pull-requests: write # posts or updates the CLA status comment on the PR
+      statuses: write # reports the `CLA` commit status on the PR head SHA
+
+    steps:
+      # Checks out only `Tools/ci` from the base/default branch (`ref:` omitted).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: Tools/ci
+          persist-credentials: false
+
+      - name: Check CLA signature
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 Tools/ci/cla.py

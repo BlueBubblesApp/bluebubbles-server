@@ -1,0 +1,39 @@
+# The test bundles whose result can depend on which macOS runs them.
+#
+# A Sonoma, Sequoia or Tahoe VM runs these and the start-up check, not every bundle
+# (`compat-vm.sh`, and `run.sh --os-dependent` in a kit). A bundle is here when what it
+# exercises comes from the OS rather than from this package: SQLite and the schema
+# profiles, Foundation's formatting and Codable (rewritten in Swift for macOS 15, so the
+# encoder a v1 payload goes through is a different implementation on 14), Contacts,
+# sockets and NIO, the keychain and Security, the file system and system tools, ImageIO,
+# and the helper's IMCore lookups. A bundle that is pure logic, or reads the source tree
+# (the scanners, the route table, the catalogs), gives the same answer on every release
+# and is listed in `os-independent-bundles.txt` instead; every test target is in exactly one
+# of the two. The full set still runs on CI before every release, and with `--all` in a VM.
+#
+# One bundle per line: its name, then the reason it is here. Read by `run-kit.sh` with
+# bash 3.2, so no quoting, no tabs that matter, and `#` starts a comment.
+
+BBIMessageTests           chat.db repositories and schema profiles over the fixtures, through this release's SQLite; typedstream decoding
+BBSerializationTests      attributedBody through Foundation's unarchiver, ImageIO and UTType facts, and message JSON as this Foundation encodes it
+BBInterfacesTests         the interfaces over a fixture chat.db and a real app.db through GRDB, with ImageIO and the file system
+BBSettingsTests           the settings store in app.db, and the keychain secret store's fallback against the real Security framework
+BBAuditTests              the audit table in app.db, and syslog forwarding to a real loopback receiver
+BBContactsTests           the contact index and its staging schema in SQLite, and vCards through the Contacts framework
+CompositionTests          the composition root on real listeners: app.db migrated from empty, NIO and TLS, the Contacts store watch, routes end to end
+CompatibilityTests        the recorded corpus replayed through the real handlers, so the v1 wire as this release's JSON encoder writes it
+BBHandlersTests           the routed handlers on a real Hummingbird listener over NIO, with GRDB, multipart and the file system
+BBSocketIOTests           Engine.IO sequences and golden-vector frames, as this release's JSON encoder writes them
+BBCodecTests              the event payload codecs, through Foundation's Codable
+BBPrivateAPITests         the helper transport over a real Unix domain socket (NIOPosix), with the helpers linked in process
+HelperTests               IMCoreRuntime and selector existence against this release's IMCore
+BBSystemTests             launchd records, the network path monitor, call history in SQLite, and daemons as real child processes
+BBProxyTests              tunnel daemons as real child processes, and the LAN address read from this release's interfaces
+BBCoreTests               Subprocess, the directory sweeper, Application Support paths, timestamps and the waits, on this kernel and Foundation
+BBDiagnosticsTests        log files on disk and the file sink's follower, which watches the file through the kernel
+BBMediaTests              image conversion through ImageIO, whose codecs differ by release
+BBExportTests             the Compression framework and the file system
+BBToolingTests            managed tools unpacked and checked with the system's own archive and signing tools
+BBCertificatesTests       the TLS material on disk, its permissions and the store's file handling
+BBPushKitTests            RSA keys and signing through the Security framework
+BBHostInfoTests           the machine facts read from sysctl and the system version on this release
