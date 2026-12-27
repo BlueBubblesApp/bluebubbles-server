@@ -1,0 +1,59 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/chat/any;-;person@example.com?password=__REDACTED__",
+    "headers": {
+      "host": "127.0.0.1:1241",
+      "user-agent": "curl/8.7.1",
+      "accept": "*/*"
+    },
+    "body": {
+      "kind": "empty"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET,HEAD,PUT,POST,DELETE",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "kind": "json",
+      "value": {
+        "status": 200,
+        "message": "Success",
+        "data": {
+          "originalROWID": 50,
+          "guid": "any;-;person@example.com",
+          "style": 45,
+          "chatIdentifier": "person@example.com",
+          "isArchived": false,
+          "displayName": "REDACTED",
+          "participants": [],
+          "isFiltered": false,
+          "groupId": "36D57D0C-7B05-410A-9006-C1062028D187",
+          "properties": [
+            {
+              "LSMD": "2026-12-15T12:45:45.713Z",
+              "pv": 0,
+              "numberOfTimesRespondedtoThread": 3,
+              "hasBeenAutoSpamReported": true,
+              "spamDetectionSource": 6,
+              "supportsReplies": true,
+              "markedAsKnownDate": "2026-08-31T18:31:25.619Z",
+              "hasViewedPotentialSpamChat": true,
+              "shouldForceToSMS": false,
+              "wasInitiatedByMe": false,
+              "lastSeenMessageGuid": "REDACTED",
+              "upiExpiryDate": "0000-12-30T00:00:00.000Z"
+            }
+          ],
+          "lastAddressedHandle": "person@example.com"
+        }
+      }
+    }
+  },
+  "recordedAt": "2026-12-15T13:23:06.337Z",
+  "recordedFrom": "node"
+}

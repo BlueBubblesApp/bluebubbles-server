@@ -1,0 +1,31 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/webhook/2?password=__REDACTED__",
+    "headers": {
+      "host": "127.0.0.1:1241",
+      "user-agent": "curl/8.7.1",
+      "accept": "*/*"
+    },
+    "body": {
+      "kind": "empty"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET,HEAD,PUT,POST,DELETE",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "kind": "json",
+      "value": {
+        "status": 200,
+        "message": "Successfully deleted webhook!"
+      }
+    }
+  },
+  "recordedAt": "2026-12-15T13:23:06.452Z",
+  "recordedFrom": "node"
+}

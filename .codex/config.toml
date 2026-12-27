@@ -1,0 +1,3 @@
+# Codex stops reading AGENTS.md files at 32 KiB combined. The root file and the largest module
+# guide together pass that, and what is past the limit is dropped without a word.
+project_doc_max_bytes = 65536

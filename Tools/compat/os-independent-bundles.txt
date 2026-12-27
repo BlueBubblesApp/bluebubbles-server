@@ -1,0 +1,34 @@
+# The test bundles whose result does not depend on which macOS runs them.
+#
+# The other half of `os-dependent-bundles.txt`: every test target in Package.swift is named in
+# exactly one of the two, and `BundleClassificationTests` fails the build on a target in
+# neither, a target in both, or a line naming no target. A new bundle is a decision about
+# whether a Sonoma, Sequoia or Tahoe VM has to run it, made when the target is added rather
+# than discovered when a release breaks it.
+#
+# One bundle per line: its name, then the reason it gives the same answer on every release.
+# Nothing reads this file but that test; the kit reads only `os-dependent-bundles.txt`.
+
+BBAppStoreTests           the app.db repositories over a database this package creates and migrates, through SQL no release changes
+BBAppleScriptTests        the AppleScript send path against a scripted runner, and the chat GUID migration as string logic; nothing reaches Messages
+BBAuthTests               authentication schemes, access control and rate limiting as logic over an injected clock
+BBBuiltInsTests           the built-in manifests, their tools, fields and enablement, which are data
+BBDocsTests               the generated documentation against the committed text, which reads the source tree
+BBEventsTests             the event bus, its sinks and lanes against recording doubles
+BBFaceTimeTests           the FaceTime coordinator against a helper double
+BBGenmojiTests            the Genmoji support decision as logic over the version it is handed
+BBHTTPAPITests            the route table, the request stages and the envelope, as values the router reads
+BBHTTPClientTests         the transport's request and limit handling against a fake transport
+BBLicenseModelTests       the license vocabulary, token signing and the pure evaluator
+BBLicenseRuntimeTests     the license runtime against a fake issuer and a test settings store
+BBMCPTests                the MCP protocol layer against a scripted data source and the committed chat.db fixture's rows
+BBOpenAPITests            the generated document and the coverage report, from the route table and the recorded corpus
+BBParityTests             the response diff over JSON documents
+BBPrivateAPICatalogTests  the capability catalog against the committed header dumps, which name every release at once
+BBServiceKitTests         the service registry, its lanes and supervision against test services
+BBShortcutsTests          the group-chat Shortcut's command and record handling against a scripted runner
+BBUpdatesTests            appcast parsing, version comparison and the update channel
+BlueBubblesAppCoreTests   the app's models and decisions without the views
+BlueBubblesAppTests       the app layer's models against a test server and its policy scans over the source tree
+BlueBubblesServerTests    the CLI's flags and what `--set` turns into
+SourcePolicyTests         the source-scanning policy tests and the documentation checks, which read the tree as text

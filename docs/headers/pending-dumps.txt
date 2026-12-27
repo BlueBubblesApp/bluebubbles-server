@@ -1,0 +1,15 @@
+# Classes and protocols hosts.conf names that a release's dump does not have yet.
+#
+# One per line: the dump directory, the name, and a comment saying why it waits, such as
+#
+#     macos-14.6.1 IMExampleClass   # added for the polls ladder; Sonoma VM re-dump requested
+#
+# `Tools/private-api/compare-releases.py --check-dumps` fails on a release that lacks a header
+# for a name hosts.conf lists, unless that name is listed here for that release. It fails on a
+# line here once the release has the header, so the list only shrinks: re-dump, then delete
+# the line. A release whose dump carries `bundle.txt` came from a VM and is re-dumped through
+# `Tools/private-api/vm-share.sh`; any other is re-dumped with `Tools/private-api/dump-headers.sh`
+# on a Mac running it.
+#
+# While a name is listed here, the selector matrix shows `?` for its selectors on that release:
+# nobody has looked, which is different from absent.

@@ -1,0 +1,63 @@
+name: Select Xcode
+description: >-
+  Selects the Xcode the Swift workflows build with on a hosted macOS image, and fails unless
+  its Swift meets the floor in .swift-version.
+
+# THE ONE PLACE AN XCODE IS NAMED. Every Swift workflow selects Xcode through this action, and
+# `Tools/ci/workflow-policy.py` refuses an Xcode path anywhere else under `.github/`, and a
+# `with: image:` that is not the job's own `runs-on`. Changing the Xcode a release is built
+# with is one line here.
+#
+# The Xcode is pinned rather than taken from the image's default, so a runner-image update
+# cannot change the SDK a release is stamped with. An Xcode with the macOS 26 SDK is
+# REQUIRED: `GlassSurface.swift` calls `glassEffect`, which older SDKs do not declare.
+#
+# The Swift version is not named here. `.swift-version` is the floor, `ToolchainFloorTests`
+# holds it inside `swift test`, and the second step compares the selected Xcode's Swift with
+# it, so an Xcode below the floor fails here by name rather than with errors from inside a
+# dependency.
+
+inputs:
+  image:
+    description: The job's `runs-on` label, which decides the Xcode.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        case "$IMAGE" in
+          # The gate's Xcode: what a pull request is gated on and a release is built with.
+          macos-26 | macos-26-intel) xcode=/Applications/Xcode_26.6.app ;;
+          # The newest Xcode the macos-15 image carries. Its macOS 26 SDK is older than the
+          # gate's, so an API only a later SDK declares fails to compile there: a finding
+          # about the toolchain floor in DEPENDENCIES.md, not about macOS 15.
+          macos-15) xcode=/Applications/Xcode_26.3.app ;;
+          *)
+            echo "::error::No Xcode is declared for the $IMAGE image."
+            echo "::error::Add it to .github/actions/select-xcode/action.yml."
+            exit 1
+            ;;
+        esac
+        sudo xcode-select -switch "$xcode"
+        swift --version
+
+    # A FLOOR, not an equality. `.swift-version` records the minimum this package needs, and
+    # a contributor's `swift build` runs on whatever Xcode they have; an equality here would
+    # make the pin an exact runner version that no local run is held to.
+    - name: Verify the toolchain meets .swift-version
+      shell: bash
+      run: |
+        pinned="$(tr -d '[:space:]' < .swift-version)"
+        actual="$(swift --version 2>&1 | grep -oE 'Swift version [0-9]+\.[0-9]+' | grep -oE '[0-9]+\.[0-9]+' | head -1)"
+        echo "pinned=$pinned actual=$actual"
+        lowest="$(printf '%s\n%s\n' "$pinned" "$actual" | sort -V | head -1)"
+        if [ "$lowest" != "$pinned" ]; then
+          echo "::error::Toolchain too old. .swift-version needs at least $pinned; the runner has $actual."
+          echo "::error::Raise the Xcode in .github/actions/select-xcode/action.yml, or lower the pin."
+          exit 1
+        fi
