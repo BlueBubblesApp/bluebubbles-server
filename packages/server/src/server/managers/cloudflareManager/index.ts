@@ -1,15 +1,23 @@
 import * as path from "path";
 import { FileSystem } from "@server/fileSystem";
 import { Server } from "@server";
+import { isMinMonterey } from "@server/env";
 import { isEmpty, isNotEmpty, waitMs } from "@server/helpers/utils";
 import { Loggable } from "@server/lib/logging/Loggable";
 import { ProcessSpawner } from "@server/lib/ProcessSpawner";
+
+// Current cloudflared releases need a function added in macOS 12, so they can't launch on anything older.
+// Older Intel Macs get a release that still targets macOS 10.13.
+const getDaemonFolder = () => {
+    if (process.arch === "arm64") return "arm64";
+    return isMinMonterey ? "x86" : "x86-legacy";
+};
 
 export class CloudflareManager extends Loggable {
     tag = "CloudflareManager";
 
     daemonPath = path.join(
-        FileSystem.resources, "macos", "daemons", "cloudflare", (process.arch === "arm64") ? "arm64" : "x86", "cloudflared");
+        FileSystem.resources, "macos", "daemons", "cloudflare", getDaemonFolder(), "cloudflared");
 
     // Use a default (empty) config file so we don't interfere with the default CF install (if any)
     cfgPath = path.join(FileSystem.resources, "macos", "daemons", "cloudflare", "cloudflared-config.yml");
@@ -43,7 +51,9 @@ export class CloudflareManager extends Loggable {
     }
 
     private async connectHandler(): Promise<string> {
-        return new Promise(async (resolve, reject) => {
+        let cleanup: () => void;
+        // eslint-disable-next-line no-async-promise-executor
+        return new Promise<string>(async (resolve, reject) => {
             try {
                 const port = Server().repo.getConfig("socket_port") as string;
                 if (this.proc && !this.proc?.process?.killed) {
@@ -52,7 +62,7 @@ export class CloudflareManager extends Loggable {
                 }
 
                 this.log.debug("Starting Cloudflare Tunnel...");
-                this.proc = new ProcessSpawner({
+                const proc: ProcessSpawner = new ProcessSpawner({
                     command: this.daemonPath,
                     args: [
                         'tunnel',
@@ -62,38 +72,49 @@ export class CloudflareManager extends Loggable {
                     ],
                     verbose: true,
                     logTag: "CloudflareDaemon",
-                    onOutput: (data) => this.handleData(data),
+                    onOutput: (data) => {
+                        // Ignore anything a replaced process says while it's shutting down
+                        if (this.proc === proc) this.handleData(data);
+                    },
                     restartOnNonZeroExit: true,
-                    restartOnNonZeroExitCondition: (_) => !this.isRateLimited,
+                    restartOnNonZeroExitCondition: (_) => this.proc === proc && !this.isRateLimited,
                     waitForExit: false,
                     storeOutput: false
                 });
 
-                this.on("new-url", url => resolve(url));
-                this.on("error", err => {
+                this.proc = proc;
+
+                const onError = (err: any) => {
                     // Ignore certain errors
-                    if (typeof err === "string") {
-                        if (err.includes("Thank you for trying Cloudflare Tunnel.")) return;
-                    }
-
+                    if (typeof err === "string" && err.includes("Thank you for trying Cloudflare Tunnel.")) return;
                     reject(err);
-                });
+                };
 
-                setTimeout(() => {
+                const timeout = setTimeout(() => {
                     reject(new Error("Failed to connect to Cloudflare after 2 minutes..."));
                 }, 1000 * 60 * 2); // 2 minutes
 
-                await this.proc.execute();
+                this.once("new-url", resolve);
+                this.on("error", onError);
+                cleanup = () => {
+                    clearTimeout(timeout);
+                    this.off("new-url", resolve);
+                    this.off("error", onError);
+                };
+
+                await proc.execute();
             } catch (ex) {
                 reject(ex);
             }
-        });
+        }).finally(() => cleanup?.());
     }
 
     async stop() {
         this.currentProxyUrl = null;
-        if (!this.proc) return;
-        await this.proc.kill();
+
+        const proc = this.proc;
+        this.proc = null;
+        await proc?.kill();
     }
 
     setProxyUrl(url: string) {
@@ -118,7 +139,11 @@ export class CloudflareManager extends Loggable {
     }
 
     private detectError(data: string): string | null {
-        if (data.includes('no such host')) {
+        if (data.includes('Symbol not found')) {
+            // macOS refused to launch the daemon, so it'll never get as far as printing a URL
+            return 'The bundled Cloudflare daemon does not support this version of macOS! ' +
+                'Please update macOS or select a different proxy service.';
+        } else if (data.includes('no such host')) {
             return 'Unable to resolve api.trycloudflare.com! Ensure that your Mac has internet access and that any networking tools you use are not blocking the hostname.';
         } else if (data.includes("context deadline exceeded")) {
             return "Failed to connect to Cloudflare's servers! Connection timed out. Please check your internet connection and try again.";
@@ -151,7 +176,10 @@ export class CloudflareManager extends Loggable {
         this.stop();
         waitMs(1000 * 60 * 60).then(() => {
             this.isRateLimited = false;
-            this.start();
+
+            // Let the service reconnect, since it knows if Cloudflare is still the selected proxy
+            this.isRestarting = true;
+            this.emit("needs-restart", true);
         });
     }
 
@@ -186,6 +214,11 @@ export class CloudflareManager extends Loggable {
     }
 
     emitError(err: any) {
-        this.emit("error", err);
+        // An "error" event without a listener throws, and there's only a listener while connecting
+        if (this.listenerCount("error") > 0) {
+            this.emit("error", err);
+        } else {
+            this.log.debug(`Cloudflare daemon error: ${String(err)}`);
+        }
     }
 }

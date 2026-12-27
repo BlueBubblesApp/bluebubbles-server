@@ -92,8 +92,8 @@ export const ProxySetupField = ({ helpText, showAddress = true }: ProxySetupFiel
                         }
                     }}
                 >
-                    {/* Minimums are the bundled binaries' own (LC_BUILD_VERSION minos) */}
-                    <option value='cloudflare'>Cloudflare (Recommended, macOS 15+)</option>
+                    {/* Minimums are the bundled binaries' own (LC_BUILD_VERSION minos). Older Intel Macs get a legacy cloudflared. */}
+                    <option value='cloudflare'>Cloudflare (Recommended)</option>
                     <option value='zrok'>Zrok (macOS 14+)</option>
                     <option value='ngrok'>Ngrok (macOS 11+)</option>
                     <option value='dynamic-dns'>Dynamic DNS / Custom URL</option>

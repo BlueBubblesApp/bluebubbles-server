@@ -63,7 +63,8 @@ module.exports = {
         "gatekeeperAssess": false,
         // node-mac-permissions hard-links Speech.framework and CGPreflight/RequestScreenCaptureAccess,
         // all new in 10.15, so the server can't start on anything older (Electron 25 alone would allow 10.13).
-        // Apple Silicon is 11.0 regardless. Bundled proxies need more: ngrok 11.0, zrok 14.0, cloudflared 15.0.
+        // Apple Silicon is 11.0 regardless. Some bundled proxies need more: ngrok 11.0, zrok 14.0.
+        // Intel Macs older than 12.0 get their own (older) cloudflared; see its README.
         "minimumSystemVersion": "10.15.0",
         "signIgnore": [
             "ngrok$",

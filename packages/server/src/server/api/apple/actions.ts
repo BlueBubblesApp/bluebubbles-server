@@ -62,8 +62,13 @@ export class ActionHandler {
             error = ex;
             log.debug(`Failed to send text via main AppleScript: ${error?.message ?? error}`);
 
+            // execFile error messages start with "Command failed: <command>\n<stderr>",
+            // and the command contains the chat GUID and message text. Only match the
+            // stderr portion (after the first newline) so that message content, like a
+            // recipient or message containing "1002", can't falsely trigger a retry.
             const errMsg = (ex?.message ?? "") as string;
-            const retry = errMsg.toLowerCase().includes("timed out") || errMsg.includes("1002");
+            const errOutput = errMsg.slice(errMsg.indexOf("\n") + 1);
+            const retry = errOutput.toLowerCase().includes("timed out") || errOutput.includes("1002");
 
             // If we hit specific errors, we should retry after restarting the Messages App
             if (retry) {

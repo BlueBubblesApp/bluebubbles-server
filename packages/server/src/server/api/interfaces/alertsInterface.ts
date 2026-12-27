@@ -24,7 +24,7 @@ export class AlertsInterface {
 
         // Save and emit the alert to the UI
         const saved = await Server().repo.alerts().save(alert);
-        if (Server().window) Server().window.webContents.send("new-alert", saved);
+        Server().emitToUI("new-alert", saved);
 
         // Save and return the alert
         return saved;

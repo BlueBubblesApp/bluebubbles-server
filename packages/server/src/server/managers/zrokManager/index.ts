@@ -117,7 +117,8 @@ export class ZrokManager extends Loggable {
     }
 
     handleError(chunk: any) {
-        this.emit("error", chunk);
+        // An "error" event without a listener throws, i.e. when it's logged while shutting down
+        if (this.listenerCount("error") > 0) this.emit("error", chunk);
     }
 
     static async getInvite(email: string): Promise<void> {

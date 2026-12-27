@@ -32,16 +32,16 @@ export class MultiFileWatcher extends EventEmitter {
     }
 
     private watchFile(filePath: string) {
-        // Load the initial stats if the file exists
-        if (fs.existsSync(filePath)) {
-            this.previousStats[filePath] = fs.statSync(filePath);
-        }
+        // fs.watch throws if the file is missing, which is normal for the WAL right after a checkpoint
+        if (!fs.existsSync(filePath)) return;
+        this.previousStats[filePath] = fs.statSync(filePath);
 
         const watcher = fs.watch(filePath, { encoding: "utf8", persistent: false, recursive: false });
         watcher.on("change", async (eventType, _) => {
             if (eventType !== "change") return;
 
-            const currentStat = await fs.promises.stat(filePath);
+            // The file can be deleted between the event and the stat
+            const currentStat = await fs.promises.stat(filePath).catch((): FileStat => null);
             this.emit("change", {
                 filePath,
                 prevStat: { ...this.previousStats[filePath] },
@@ -62,5 +62,8 @@ export class MultiFileWatcher extends EventEmitter {
         for (const watcher of this.watchers) {
             watcher.close();
         }
+
+        this.watchers = [];
+        this.removeAllListeners();
     }
 }

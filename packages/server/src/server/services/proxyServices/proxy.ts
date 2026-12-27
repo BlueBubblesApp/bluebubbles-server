@@ -9,6 +9,7 @@ export type ProxyOptions = {
 };
 
 const sevenHours = 1000 * 60 * 60 * 7;
+const RETRY_INTERVAL_MS = 1000 * 60 * 5;
 
 export abstract class Proxy extends Loggable {
     tag = "Proxy";
@@ -18,6 +19,10 @@ export abstract class Proxy extends Loggable {
     url: string;
 
     refreshTimer: NodeJS.Timeout = null;
+
+    private retryTimer: NodeJS.Timeout = null;
+
+    private restartPromise: Promise<boolean> = null;
 
     /**
      * Determines if we "should" restart the service.
@@ -80,6 +85,7 @@ export abstract class Proxy extends Loggable {
         if ((this.opts.autoRefresh ?? false) && this.refreshTimer) clearTimeout(this.refreshTimer);
 
         // Connect to the service
+        clearTimeout(this.retryTimer);
         try {
             this.url = await this.connect();
             this.applyAddress(this.url);
@@ -138,14 +144,62 @@ export abstract class Proxy extends Loggable {
         return false;
     }
 
-    async shouldRelaunch(): Promise<boolean> {
+    /**
+     * Whether it's worth trying to connect again after running out of attempts
+     */
+    canRetry(): boolean {
         return true;
     }
 
     /**
-     * Helper for restarting the ngrok connection
+     * Disconnects, and cancels anything that would reconnect
+     */
+    async stop(): Promise<void> {
+        clearTimeout(this.refreshTimer);
+        clearTimeout(this.retryTimer);
+        await this.disconnect();
+    }
+
+    /**
+     * Keeps trying to connect in the background. The local server works fine without
+     * a proxy, so an internet outage should never take the whole app down with it.
+     */
+    scheduleRetry() {
+        clearTimeout(this.retryTimer);
+        if (!this.canStart() || !this.canRetry()) return;
+
+        this.log.info(`Trying to connect to ${this.opts.name} again in ${RETRY_INTERVAL_MS / 60000} minutes...`);
+        this.retryTimer = setTimeout(async () => {
+            // Restarts do their own retrying, and the daemon may have reconnected by itself
+            if (this.restartPromise || this.isConnected()) return;
+
+            try {
+                await this.disconnect();
+                await this.start();
+            } catch {
+                // Already logged by start()
+                this.scheduleRetry();
+            }
+        }, RETRY_INTERVAL_MS);
+    }
+
+    /**
+     * Restarts the connection. Several things can ask for a restart at once
+     * (i.e. the network coming back & the daemon failing), so they all share the same one.
      */
     async restart(): Promise<boolean> {
+        if (!this.restartPromise) {
+            this.restartPromise = this.performRestart().finally(() => {
+                this.restartPromise = null;
+            });
+        }
+
+        return this.restartPromise;
+    }
+
+    private async performRestart(): Promise<boolean> {
+        clearTimeout(this.retryTimer);
+
         try {
             await this.disconnect();
         } catch (ex: any) {
@@ -178,15 +232,7 @@ export abstract class Proxy extends Loggable {
             );
         } else {
             this.log.info(`Failed to connect to ${this.opts.name} after ${maxTries} tries`);
-        }
-
-        if (tries >= maxTries) {
-            if (await this.shouldRelaunch()) {
-                this.log.info(`Reached maximum retry attempts for ${this.opts.name}. Force restarting app...`);
-                Server().relaunch();
-            } else {
-                this.log.warn('Max retry attempts reached for proxy service! Not relaunching...');
-            }
+            this.scheduleRetry();
         }
 
         return connected;

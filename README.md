@@ -26,7 +26,7 @@ The server requires **macOS 10.15 (Catalina) or newer**. Apple Silicon Macs requ
 
 The floor comes from `node-mac-permissions`: it links `Speech.framework` and the screen-capture permission functions in CoreGraphics, all of which first shipped in 10.15. On 10.14 or older, macOS refuses to load the module, and because the server imports it at startup, the server never starts.
 
-Each bundled proxy has its own minimum on top of that: ngrok needs macOS 11, zrok macOS 14 and Cloudflare macOS 15.
+Some bundled proxies have their own minimum on top of that: ngrok needs macOS 11 and zrok macOS 14. Cloudflare works on Intel Macs from macOS 10.15, using an older bundled `cloudflared` below macOS 12. On Apple Silicon it needs at least macOS 12. Cloudflare itself only targets macOS 15 and newer with its current builds.
 
 ## Structure / Directory Map
 

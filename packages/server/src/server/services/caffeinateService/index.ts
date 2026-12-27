@@ -61,7 +61,7 @@ export class CaffeinateService extends Loggable {
      *
      * @param _ The message returned by the EventEmitter
      */
-    private onClose(msg: any) {
+    private onClose = (_: any) => {
         this.isCaffeinated = false;
-    }
+    };
 }

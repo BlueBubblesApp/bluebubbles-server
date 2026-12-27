@@ -1,7 +1,7 @@
 import { Server } from "@server";
 import { Chat } from "@server/databases/imessage/entity/Chat";
 import { Message } from "@server/databases/imessage/entity/Message";
-import { getFilenameWithoutExtension, isEmpty, isNotEmpty, onlyAlphaNumeric } from "@server/helpers/utils";
+import { getFilenameWithoutExtension, isEmpty, isNotEmpty, onlyAlphaNumeric, waitMs } from "@server/helpers/utils";
 import { AttributedBodyUtils } from "@server/utils/AttributedBodyUtils";
 
 export class MessagePromiseRejection extends Error {
@@ -86,8 +86,16 @@ export class MessagePromise {
 
     async resolve(value: Message) {
         this.isResolved = true;
-        this.resolvePromise(value);
-        await this.emitMessageMatch(value);
+
+        let match: Message = null;
+        try {
+            match = await this.getMessageMatch(value);
+        } finally {
+            this.resolvePromise(value);
+        }
+
+        // This waits for the push notification to be delivered, which the send response shouldn't
+        if (match) await Server().emitMessageMatch(match, this.tempGuid);
     }
 
     async reject(reason?: string, message: Message = null) {
@@ -98,12 +106,30 @@ export class MessagePromise {
         }
     }
 
-    async emitMessageMatch(sentMessage: Message) {
-        // If we have a sent message and we have a tempGuid, we need to emit the message match event
-        if (sentMessage && isNotEmpty(this.tempGuid)) {
-            Server().httpService.sendCache.remove(this.tempGuid);
-            await Server().emitMessageMatch(sentMessage, this.tempGuid);
+    /**
+     * Gets the message to notify clients about, or null if there's nothing (usable) to send
+     */
+    private async getMessageMatch(sentMessage: Message): Promise<Message | null> {
+        if (!sentMessage || isEmpty(this.tempGuid)) return null;
+        Server().httpService.sendCache.remove(this.tempGuid);
+
+        if (sentMessage.chats?.[0]?.guid?.trim()) return sentMessage;
+
+        // Messages can save the message before its chat join. Retry only the lookup, never the send.
+        for (const delay of [0, 100, 250]) {
+            if (delay) await waitMs(delay);
+            const saved = await Server()
+                .iMessageRepo.getMessage(sentMessage.guid, true, true)
+                .catch(() => null);
+            if (!saved?.chats?.[0]?.guid?.trim()) continue;
+
+            sentMessage.chats = saved.chats;
+            return saved;
         }
+
+        // The send response still acknowledges the message. Don't broadcast an unusable new-message.
+        Server().log("Skipping outgoing message match without a chat GUID", "warn");
+        return null;
     }
 
     async emitMessageError(sentMessage: Message) {
@@ -145,6 +171,10 @@ export class MessagePromise {
         if (this.isAttachment) {
             // If this was supposed to be an attachment, but there are no attachments, there's no match
             if ((message.attachments ?? []).length === 0) return false;
+
+            // Ignore messages that existed before this promise started waiting, otherwise we can
+            // match a new send against an old message that happens to share an attachment filename
+            if (this.sentAt > message.dateCreated.getTime()) return false;
 
             // Iterate over the attachments and check if any of the transfer names match the one we are awaiting on
             for (const a of message.attachments) {
