@@ -11,6 +11,10 @@ import {
 
 const INSERTED_MESSAGE_PAGE_SIZE = 100;
 
+// A message can be saved before its chat join, which hides it from the query until the join is written.
+// Re-read this many ROWIDs so that a newer message being handled first doesn't make us skip it for good.
+const INSERTED_MESSAGE_OVERLAP = 100;
+
 export class MessagePoller extends IMessagePoller {
     tag = "MessagePoller";
 
@@ -33,6 +37,9 @@ export class MessagePoller extends IMessagePoller {
 
     // Highest message ROWID we've handled, or null before the first poll
     lastRowId: number | null = null;
+
+    // Highest message ROWID as of the first poll. Anything up to here is old news.
+    private seedRowId = 0;
 
     async poll(after: Date): Promise<IMessagePollResult[]> {
         let results: IMessagePollResult[] = [];
@@ -80,15 +87,17 @@ export class MessagePoller extends IMessagePoller {
             (e.didNotifyRecipient ?? false)
         ));
 
+        let inserted: Message[] = [];
         const isSeedPoll = this.lastRowId === null;
         if (isSeedPoll) {
             // First poll: everything already in the DB is old news. Remember all of it, so that a read
             // receipt on an older message isn't mistaken for a new message after a restart.
             this.lastRowId = await this.repo.getLastMessageRowId();
+            this.seedRowId = this.lastRowId;
             for (const entry of search) this.processMessageEvent(entry);
         } else {
             const known = new Set(entries.map(e => e.ROWID));
-            const inserted = await this.getInsertedMessages(now);
+            inserted = await this.getInsertedMessages(now);
             entries = entries.concat(inserted.filter(e => !known.has(e.ROWID)));
         }
 
@@ -152,6 +161,9 @@ export class MessagePoller extends IMessagePoller {
             results.push({ eventType: event, data: entry });
         }
 
+        // Only advance now that none of the queries can fail anymore, otherwise an error loses these messages
+        for (const e of inserted) this.lastRowId = Math.max(this.lastRowId, e.ROWID);
+
         // Sort results ascending order by date created so that older messages are processed first
         results.sort((a, b) => a.data.dateCreated.getTime() - b.data.dateCreated.getTime());
 
@@ -168,7 +180,7 @@ export class MessagePoller extends IMessagePoller {
         if (this.lastRowId === null) return [];
 
         const inserted: Message[] = [];
-        let cursor = this.lastRowId;
+        let cursor = Math.max(this.seedRowId, this.lastRowId - INSERTED_MESSAGE_OVERLAP);
         let page: Message[] = [];
 
         do {
@@ -186,9 +198,8 @@ export class MessagePoller extends IMessagePoller {
             if (page.length === INSERTED_MESSAGE_PAGE_SIZE) cursor = page[page.length - 1].ROWID;
         } while (page.length === INSERTED_MESSAGE_PAGE_SIZE);
 
-        // Oldest first, and only advance once every page has been fetched
-        if (inserted.length > 0) this.lastRowId = inserted[inserted.length - 1].ROWID;
-        return inserted;
+        // The overlap includes messages we've already handled
+        return inserted.filter(e => !this.cache.messageEvents.find(e.guid));
     }
 
     handleGroupChanges(entries: Message[]): IMessagePollResult[] {

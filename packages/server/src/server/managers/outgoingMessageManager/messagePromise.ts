@@ -86,11 +86,16 @@ export class MessagePromise {
 
     async resolve(value: Message) {
         this.isResolved = true;
+
+        let match: Message = null;
         try {
-            await this.emitMessageMatch(value);
+            match = await this.getMessageMatch(value);
         } finally {
             this.resolvePromise(value);
         }
+
+        // This waits for the push notification to be delivered, which the send response shouldn't
+        if (match) await Server().emitMessageMatch(match, this.tempGuid);
     }
 
     async reject(reason?: string, message: Message = null) {
@@ -101,13 +106,14 @@ export class MessagePromise {
         }
     }
 
-    async emitMessageMatch(sentMessage: Message) {
-        if (!sentMessage || isEmpty(this.tempGuid)) return;
+    /**
+     * Gets the message to notify clients about, or null if there's nothing (usable) to send
+     */
+    private async getMessageMatch(sentMessage: Message): Promise<Message | null> {
+        if (!sentMessage || isEmpty(this.tempGuid)) return null;
         Server().httpService.sendCache.remove(this.tempGuid);
 
-        if (sentMessage.chats?.[0]?.guid?.trim()) {
-            return Server().emitMessageMatch(sentMessage, this.tempGuid);
-        }
+        if (sentMessage.chats?.[0]?.guid?.trim()) return sentMessage;
 
         // Messages can save the message before its chat join. Retry only the lookup, never the send.
         for (const delay of [0, 100, 250]) {
@@ -118,11 +124,12 @@ export class MessagePromise {
             if (!saved?.chats?.[0]?.guid?.trim()) continue;
 
             sentMessage.chats = saved.chats;
-            return Server().emitMessageMatch(saved, this.tempGuid);
+            return saved;
         }
 
         // The send response still acknowledges the message. Don't broadcast an unusable new-message.
         Server().log("Skipping outgoing message match without a chat GUID", "warn");
+        return null;
     }
 
     async emitMessageError(sentMessage: Message) {

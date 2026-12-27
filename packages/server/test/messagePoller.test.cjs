@@ -98,6 +98,7 @@ test("drains a late-delivery backlog larger than one page in a single poll", asy
 
     const poller = new MessagePoller(repo, new pollers.IMessageCache());
     poller.lastRowId = 10;
+    poller.seedRowId = 10;
     poller.lastReconcileAt = now;
 
     const results = await poller.poll(new Date(now - 1000 * 60 * 60));
@@ -154,4 +155,49 @@ test("a from-me message without a chat does not throw while filtering", async ()
 
     assert.equal(results.length, 1);
     assert.equal(results[0].data, message);
+});
+
+// Mimics the inner join on chats: a message is invisible until its chat join has been written
+const makeRepo = (messages, onHydrate = () => {}) => ({
+    async getMessages(query) {
+        const visible = messages.filter(message => message.chats.length > 0);
+        if (query.orderBy === "message.dateCreated") return [[], 0];
+        if (query.orderBy === "message.ROWID") {
+            const page = visible.filter(m => m.ROWID > query.where[0].args.lastRowId).slice(0, query.limit);
+            return [page, page.length];
+        }
+        onHydrate();
+        const ids = rowIdsFromHydration(query);
+        return [visible.filter(message => ids.has(message.ROWID)), ids.size];
+    },
+    async getLastMessageRowId() {
+        return 10;
+    }
+});
+
+test("a late message is emitted once its chat join is written, even if a newer one was handled first", async () => {
+    const late = makeMessage(11, { chats: [] });
+    const messages = [makeMessage(10), late, makeMessage(12)];
+    const poller = new MessagePoller(makeRepo(messages), new pollers.IMessageCache());
+    const poll = async () => (await poller.poll(new Date(now))).map(result => result.data.ROWID);
+
+    assert.deepEqual(await poll(), []);
+    assert.deepEqual(await poll(), [12]);
+    late.chats = [{ guid: "iMessage;-;example", isGroup: false }];
+    assert.deepEqual(await poll(), [11]);
+    assert.deepEqual(await poll(), []);
+});
+
+test("late messages aren't lost when loading their attachments fails", async () => {
+    const messages = Array.from({ length: 150 }, (_, index) => makeMessage(index + 11));
+    let shouldFail = true;
+    const repo = makeRepo(messages, () => {
+        if (shouldFail) throw new Error("SQLITE_BUSY: database is locked");
+    });
+    const poller = new MessagePoller(repo, new pollers.IMessageCache());
+    await poller.poll(new Date(now));
+
+    await assert.rejects(poller.poll(new Date(now)), /SQLITE_BUSY/);
+    shouldFail = false;
+    assert.equal((await poller.poll(new Date(now))).length, 150);
 });

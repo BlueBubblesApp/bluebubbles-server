@@ -109,3 +109,19 @@ test("missing or invalid chat data never turns a completed send into a failed se
     assert.deepEqual(f.removed, ["temp"]);
     assert.deepEqual(f.events, []);
 });
+
+test("the send response doesn't wait for clients to be notified", async () => {
+    let delivered;
+    const f = fixture([], () => new Promise(resolve => (delivered = resolve)));
+    const message = linked();
+    const { pending, resolving } = f.create(message);
+    let response = null;
+    pending.promise.then(value => (response = value));
+
+    // A push can take as long as Firebase needs, e.g. until it times out during an outage
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(response, message);
+
+    delivered();
+    await resolving;
+});
